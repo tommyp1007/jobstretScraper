@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -84,9 +85,19 @@ class _JobScoutHomeState extends State<JobScoutHome> {
   String _progress = '';
   String _arrangement = 'All';
   int _page = 1;
+  Timer? _ageTicker;
+
+  @override
+  void initState() {
+    super.initState();
+    _ageTicker = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (mounted && _result != null) setState(() {});
+    });
+  }
 
   @override
   void dispose() {
+    _ageTicker?.cancel();
     _keywordController.dispose();
     _locationController.dispose();
     _filterController.dispose();
@@ -228,7 +239,8 @@ class _JobScoutHomeState extends State<JobScoutHome> {
         'Salary',
         'Work type',
         'Arrangement',
-        'Posted',
+        'Posted age',
+        'Posted time (Malaysia)',
         'Matched keywords',
         'JobStreet URL',
       ],
@@ -240,7 +252,8 @@ class _JobScoutHomeState extends State<JobScoutHome> {
           job.salary,
           job.workType,
           job.arrangement,
-          job.listingDateDisplay,
+          job.relativeAge(),
+          job.malaysiaDateTimeDisplay,
           job.matchedKeywords.join(' | '),
           job.url,
         ],
@@ -455,12 +468,14 @@ class _JobScoutHomeState extends State<JobScoutHome> {
                     onDeleted: () => setState(() => _keywords.remove(keyword)),
                     deleteIcon: const Icon(Icons.close, size: 13),
                     labelStyle: const TextStyle(
-                      color: Color(0xFFF7FFD1),
+                      color: AppColors.deep,
                       fontSize: 10,
+                      fontWeight: FontWeight.w800,
                     ),
-                    deleteIconColor: Colors.white70,
-                    backgroundColor: const Color(0x18D9F053),
-                    side: const BorderSide(color: Color(0x55D9F053)),
+                    deleteIconColor: AppColors.deep,
+                    backgroundColor: AppColors.lime,
+                    side: const BorderSide(color: AppColors.lime),
+                    surfaceTintColor: Colors.transparent,
                     shape: const StadiumBorder(),
                     visualDensity: VisualDensity.compact,
                   ),
@@ -568,23 +583,26 @@ class _JobScoutHomeState extends State<JobScoutHome> {
             style: TextStyle(color: Color(0x77FFFFFF), fontSize: 9),
           ),
           const SizedBox(height: 18),
-          SwitchListTile(
-            value: _strictTitle,
-            onChanged: (value) => setState(() => _strictTitle = value),
-            contentPadding: EdgeInsets.zero,
-            activeThumbColor: AppColors.lime,
-            activeTrackColor: const Color(0x5539A66B),
-            title: const Text(
-              'Match the job title',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
+          Material(
+            type: MaterialType.transparency,
+            child: SwitchListTile(
+              value: _strictTitle,
+              onChanged: (value) => setState(() => _strictTitle = value),
+              contentPadding: EdgeInsets.zero,
+              activeThumbColor: AppColors.lime,
+              activeTrackColor: const Color(0x5539A66B),
+              title: const Text(
+                'Match the job title',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
-            ),
-            subtitle: const Text(
-              'Exclude loosely related results.',
-              style: TextStyle(color: Color(0x77FFFFFF), fontSize: 9),
+              subtitle: const Text(
+                'Exclude loosely related results.',
+                style: TextStyle(color: Color(0x77FFFFFF), fontSize: 9),
+              ),
             ),
           ),
           const SizedBox(height: 12),
@@ -617,7 +635,7 @@ class _JobScoutHomeState extends State<JobScoutHome> {
                       ),
                       const SizedBox(height: 3),
                       const Text(
-                        'TODAY',
+                        '3 DAYS',
                         style: TextStyle(
                           color: AppColors.deep,
                           fontSize: 6,
@@ -634,7 +652,7 @@ class _JobScoutHomeState extends State<JobScoutHome> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Listed today only',
+                        'Today through 3 days ago',
                         style: TextStyle(
                           color: Colors.white,
                           fontSize: 11,
@@ -678,7 +696,7 @@ class _JobScoutHomeState extends State<JobScoutHome> {
                 Text(
                   _searching
                       ? 'Searching public listings…'
-                      : 'Find today’s jobs',
+                      : 'Find the latest jobs',
                   style: const TextStyle(
                     color: Colors.white,
                     fontSize: 12,
@@ -763,7 +781,7 @@ class _JobScoutHomeState extends State<JobScoutHome> {
           const SizedBox(
             width: 470,
             child: Text(
-              'Set your keywords, then run one search to collect today’s matching developer roles across Malaysia.',
+              'Set your keywords, then collect matching developer roles posted within the last 3 days across Malaysia.',
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: AppColors.muted,
@@ -809,7 +827,7 @@ class _JobScoutHomeState extends State<JobScoutHome> {
           const _Eyebrow('SEARCHING JOBSTREET'),
           const SizedBox(height: 10),
           const Text(
-            'Gathering today’s roles…',
+            'Gathering the latest 3 days of roles…',
             style: TextStyle(
               color: AppColors.ink,
               fontSize: 34,
@@ -920,7 +938,7 @@ class _JobScoutHomeState extends State<JobScoutHome> {
                       _Eyebrow('SEARCH COMPLETE · $time'),
                       const SizedBox(height: 7),
                       Text(
-                        '${result.jobs.length} fresh roles found',
+                        '${result.jobs.length} recent roles found',
                         style: const TextStyle(
                           color: AppColors.ink,
                           fontSize: 31,
@@ -973,7 +991,7 @@ class _JobScoutHomeState extends State<JobScoutHome> {
                   label: 'FRESHEST',
                   value: result.jobs.isEmpty
                       ? '—'
-                      : result.jobs.first.listingDateDisplay,
+                      : result.jobs.first.relativeAge(),
                 ),
                 _Stat(
                   label: 'PAGES CHECKED',
@@ -1298,7 +1316,7 @@ class _ResultHeader extends StatelessWidget {
         children: [
           Expanded(flex: 5, child: Text('ROLE & COMPANY', style: style)),
           Expanded(flex: 2, child: Text('LOCATION', style: style)),
-          SizedBox(width: 74, child: Text('POSTED', style: style)),
+          SizedBox(width: 100, child: Text('POSTED', style: style)),
           SizedBox(width: 36),
         ],
       ),
@@ -1399,14 +1417,31 @@ class _JobRow extends StatelessWidget {
             ),
           ),
           SizedBox(
-            width: 74,
-            child: Text(
-              job.listingDateDisplay,
-              style: const TextStyle(
-                color: AppColors.ink,
-                fontSize: 9,
-                fontWeight: FontWeight.w700,
-              ),
+            width: 100,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  job.relativeAge(),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppColors.ink,
+                    fontSize: 9,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  job.malaysiaDateTimeDisplay,
+                  style: const TextStyle(
+                    color: AppColors.muted,
+                    fontSize: 7,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
             ),
           ),
           SizedBox(

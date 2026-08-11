@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import '../lib/jobstreet_scraper.dart';
+import 'package:jobscout_my/jobstreet_scraper.dart';
 
 Future<void> main() async {
   final result = await JobstreetScraper().search(
@@ -20,6 +20,19 @@ Future<void> main() async {
     stderr.writeln('No live matching jobs were returned.');
     exitCode = 1;
   } else {
-    stdout.writeln('Newest: ${result.jobs.first.title}');
+    final newest = result.jobs.first;
+    stdout.writeln(
+      'Newest: ${newest.title} · ${newest.relativeAge()} · '
+      '${newest.listingDate.toUtc().toIso8601String()}',
+    );
+    for (var index = 1; index < result.jobs.length; index += 1) {
+      if (result.jobs[index - 1].listingDate.isBefore(
+        result.jobs[index].listingDate,
+      )) {
+        stderr.writeln('Live results were not sorted newest first.');
+        exitCode = 1;
+        break;
+      }
+    }
   }
 }

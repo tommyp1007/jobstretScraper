@@ -49,6 +49,32 @@ class JobListing {
   final String classification;
   final String url;
   final List<String> matchedKeywords;
+
+  String relativeAge({DateTime? now}) {
+    final current = (now ?? DateTime.now()).toUtc();
+    var age = current.difference(listingDate.toUtc());
+    if (age.isNegative) age = Duration.zero;
+
+    if (age.inSeconds < 5) return 'Just now';
+    if (age.inSeconds < 15) return 'A few seconds ago';
+    if (age.inMinutes < 1) return '${age.inSeconds} seconds ago';
+    if (age.inMinutes == 1) return '1 minute ago';
+    if (age.inHours < 1) return '${age.inMinutes} minutes ago';
+    if (age.inHours == 1) return '1 hour ago';
+    if (age.inDays < 1) return '${age.inHours} hours ago';
+    if (age.inDays == 1) return '1 day ago';
+    return '${age.inDays} days ago';
+  }
+
+  String get malaysiaDateTimeDisplay {
+    final malaysia = listingDate.toUtc().add(const Duration(hours: 8));
+    final hour = malaysia.hour % 12 == 0 ? 12 : malaysia.hour % 12;
+    final minute = malaysia.minute.toString().padLeft(2, '0');
+    final period = malaysia.hour < 12 ? 'AM' : 'PM';
+    return '${malaysia.day.toString().padLeft(2, '0')}/'
+        '${malaysia.month.toString().padLeft(2, '0')} '
+        '$hour:$minute $period';
+  }
 }
 
 class SearchResult {
@@ -111,7 +137,9 @@ class JobstreetScraper {
     var successfulRequests = 0;
     var failedRequests = 0;
     var completedRequests = 0;
-    final today = _malaysiaDateKey(DateTime.now());
+    final oldestAllowed = DateTime.now().toUtc().subtract(
+      const Duration(days: 3),
+    );
 
     try {
       for (
@@ -171,7 +199,7 @@ class JobstreetScraper {
 
               final listingDate = DateTime.tryParse(listingDateText);
               if (listingDate == null ||
-                  _malaysiaDateKey(listingDate) != today) {
+                  listingDate.toUtc().isBefore(oldestAllowed)) {
                 continue;
               }
               if (request.strictTitle && !_titleMatches(title, keywords)) {
@@ -243,7 +271,7 @@ class JobstreetScraper {
   }) async {
     final parameters = <String, String>{
       'keywords': keyword,
-      'daterange': '1',
+      'daterange': '3',
       'sortmode': 'ListedDate',
       if (location.isNotEmpty) 'where': location,
       if (pageNumber > 1) 'page': '$pageNumber',
@@ -399,13 +427,6 @@ class JobstreetScraper {
 
   String _normalise(String value) =>
       value.toLowerCase().replaceAll(RegExp(r'[^a-z0-9+#.]+'), ' ').trim();
-
-  String _malaysiaDateKey(DateTime value) {
-    final malaysia = value.toUtc().add(const Duration(hours: 8));
-    return '${malaysia.year.toString().padLeft(4, '0')}-'
-        '${malaysia.month.toString().padLeft(2, '0')}-'
-        '${malaysia.day.toString().padLeft(2, '0')}';
-  }
 
   String _friendlyError(Object? error) {
     if (error is TimeoutException) return 'The request timed out.';

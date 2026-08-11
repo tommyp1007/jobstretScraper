@@ -1,12 +1,15 @@
 # JobScout MY
 
-A Flutter Windows desktop app that finds developer jobs listed today on
-JobStreet Malaysia.
+A Flutter Windows desktop app that finds recent developer jobs on JobStreet
+Malaysia.
 
 ## What it does
 
 - Searches the selected developer-role keywords and an optional location.
-- Keeps listings that match today's Malaysia date.
+- Keeps listings posted within the latest 3 days and sorts exact timestamps
+  newest first.
+- Shows a live relative age such as "A few seconds ago" or "12 minutes ago",
+  together with the Malaysia date and time.
 - Supports strict or broad title matching and 100, 200, or 300 total results.
 - Shows 100 results per page with local filtering and work-arrangement filters.
 - Opens the original JobStreet listing and exports the displayed jobs to CSV.
