@@ -1,13 +1,41 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'jobstreet_scraper.dart';
 
 void main() {
   runApp(const JobScoutApp());
 }
+
+const defaultJobKeywords = [
+  'Solutions Developer',
+  'Developer',
+  'Mobile',
+  'Mobile Developer',
+  'Software',
+  'Software Engineer',
+  'Android',
+  'Flutter',
+  'Swift Developer',
+  'Full Stack',
+  'Full-Stack',
+  'Fullstack',
+  'Front-End',
+  'Frontend',
+  'Multimedia',
+  'Backend',
+  'Back-End',
+  'Technical',
+  'Technician',
+  'Software Tester',
+  'Tester',
+];
 
 class AppColors {
   static const ink = Color(0xFF142A2A);
@@ -57,28 +85,21 @@ class JobScoutHome extends StatefulWidget {
   State<JobScoutHome> createState() => _JobScoutHomeState();
 }
 
-class _JobScoutHomeState extends State<JobScoutHome> {
-  static const _defaultKeywords = [
-    'Solutions Developer',
-    'Developer',
-    'Mobile',
-    'Mobile Developer',
-    'Software',
-    'Software Engineer',
-    'Android',
-    'Flutter',
-    'Swift Developer',
-  ];
+class _JobScoutHomeState extends State<JobScoutHome>
+    with SingleTickerProviderStateMixin {
   static const _pageSize = 100;
 
   final _keywordController = TextEditingController();
-  final _locationController = TextEditingController();
+  final _locationController = TextEditingController(text: 'Whole Malaysia');
   final _filterController = TextEditingController();
+  final _searchPanelScrollController = ScrollController();
+  final _resultsScrollController = ScrollController();
   final _scraper = JobstreetScraper();
+  late final TabController _mobileTabController;
 
-  List<String> _keywords = [..._defaultKeywords];
+  List<String> _keywords = [...defaultJobKeywords];
   SearchResult? _result;
-  bool _strictTitle = true;
+  bool _includeRelatedRoles = true;
   int _resultCap = 100;
   bool _searching = false;
   String _error = '';
@@ -90,6 +111,7 @@ class _JobScoutHomeState extends State<JobScoutHome> {
   @override
   void initState() {
     super.initState();
+    _mobileTabController = TabController(length: 2, vsync: this);
     _ageTicker = Timer.periodic(const Duration(seconds: 10), (_) {
       if (mounted && _result != null) setState(() {});
     });
@@ -101,6 +123,9 @@ class _JobScoutHomeState extends State<JobScoutHome> {
     _keywordController.dispose();
     _locationController.dispose();
     _filterController.dispose();
+    _searchPanelScrollController.dispose();
+    _resultsScrollController.dispose();
+    _mobileTabController.dispose();
     super.dispose();
   }
 
@@ -115,6 +140,8 @@ class _JobScoutHomeState extends State<JobScoutHome> {
             job.location,
             job.salary,
             job.classification,
+            job.teaser,
+            job.matchedKeywords.join(' '),
           ].join(' ').toLowerCase().contains(needle);
       final matchesArrangement =
           _arrangement == 'All' ||
@@ -141,8 +168,8 @@ class _JobScoutHomeState extends State<JobScoutHome> {
       _keywordController.clear();
       return;
     }
-    if (_keywords.length >= 12) {
-      _showMessage('A maximum of 12 keywords is supported.');
+    if (_keywords.length >= JobstreetScraper.maxKeywords) {
+      _showMessage('A maximum of 30 keywords is supported.');
       return;
     }
     setState(() {
@@ -172,7 +199,7 @@ class _JobScoutHomeState extends State<JobScoutHome> {
         SearchRequest(
           keywords: _keywords,
           location: _locationController.text,
-          strictTitle: _strictTitle,
+          strictTitle: !_includeRelatedRoles,
           resultCap: _resultCap,
         ),
         onProgress: (completed, total, keyword) {
@@ -184,6 +211,9 @@ class _JobScoutHomeState extends State<JobScoutHome> {
       );
       if (!mounted) return;
       setState(() => _result = result);
+      if (MediaQuery.sizeOf(context).width < 760) {
+        _mobileTabController.animateTo(1);
+      }
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -200,37 +230,20 @@ class _JobScoutHomeState extends State<JobScoutHome> {
 
   Future<void> _openJob(JobListing job) async {
     try {
-      await Process.run('rundll32.exe', [
-        'url.dll,FileProtocolHandler',
-        job.url,
-      ]);
+      final opened = await launchUrl(
+        Uri.parse(job.url),
+        mode: LaunchMode.externalApplication,
+      );
+      if (!opened) throw const FormatException();
     } catch (_) {
-      _showMessage('Windows could not open the job link.');
+      _showMessage('The job link could not be opened on this device.');
     }
   }
 
-  Future<void> _exportCsv() async {
+  Future<void> _exportCsv({BuildContext? shareContext}) async {
     final jobs = _filteredJobs;
     if (jobs.isEmpty) return;
-    final profile = Platform.environment['USERPROFILE'];
-    if (profile == null || profile.isEmpty) {
-      _showMessage('The Windows Downloads folder could not be found.');
-      return;
-    }
-
-    final downloads = Directory('$profile${Platform.pathSeparator}Downloads');
-    await downloads.create(recursive: true);
     final date = DateTime.now().toIso8601String().substring(0, 10);
-    var file = File(
-      '${downloads.path}${Platform.pathSeparator}jobstreet-developer-jobs-$date.csv',
-    );
-    if (await file.exists()) {
-      final time = DateTime.now().millisecondsSinceEpoch;
-      file = File(
-        '${downloads.path}${Platform.pathSeparator}jobstreet-developer-jobs-$date-$time.csv',
-      );
-    }
-
     final rows = <List<String>>[
       [
         'Job title',
@@ -242,6 +255,7 @@ class _JobScoutHomeState extends State<JobScoutHome> {
         'Posted age',
         'Posted time (Malaysia)',
         'Matched keywords',
+        'Relevance',
         'JobStreet URL',
       ],
       ...jobs.map(
@@ -255,14 +269,62 @@ class _JobScoutHomeState extends State<JobScoutHome> {
           job.relativeAge(),
           job.malaysiaDateTimeDisplay,
           job.matchedKeywords.join(' | '),
+          job.relevanceLabel,
           job.url,
         ],
       ),
     ];
     final csv = rows.map((row) => row.map(_csvCell).join(',')).join('\r\n');
-    await file.writeAsString('\uFEFF$csv', flush: true);
-    await Process.run('explorer.exe', ['/select,${file.path}']);
-    _showMessage('CSV saved to your Downloads folder.');
+    final fileName = 'jobstreet-developer-jobs-$date.csv';
+
+    try {
+      if (Platform.isWindows) {
+        final profile = Platform.environment['USERPROFILE'];
+        if (profile == null || profile.isEmpty) {
+          _showMessage('The Windows Downloads folder could not be found.');
+          return;
+        }
+
+        final downloads = Directory(
+          '$profile${Platform.pathSeparator}Downloads',
+        );
+        await downloads.create(recursive: true);
+        var file = File('${downloads.path}${Platform.pathSeparator}$fileName');
+        if (await file.exists()) {
+          final time = DateTime.now().millisecondsSinceEpoch;
+          file = File(
+            '${downloads.path}${Platform.pathSeparator}'
+            'jobstreet-developer-jobs-$date-$time.csv',
+          );
+        }
+        await file.writeAsString('\uFEFF$csv', flush: true);
+        await Process.run('explorer.exe', ['/select,${file.path}']);
+        _showMessage('CSV saved to your Downloads folder.');
+        return;
+      }
+
+      final renderBox = shareContext?.findRenderObject() as RenderBox?;
+      final origin = renderBox == null
+          ? null
+          : renderBox.localToGlobal(Offset.zero) & renderBox.size;
+      await SharePlus.instance.share(
+        ShareParams(
+          title: 'JobScout MY results',
+          subject: 'JobScout MY results',
+          text: 'JobStreet Malaysia jobs exported by JobScout MY.',
+          files: [
+            XFile.fromData(
+              Uint8List.fromList(utf8.encode('\uFEFF$csv')),
+              mimeType: 'text/csv',
+            ),
+          ],
+          fileNameOverrides: [fileName],
+          sharePositionOrigin: origin,
+        ),
+      );
+    } catch (_) {
+      _showMessage('The CSV could not be exported on this device.');
+    }
   }
 
   String _csvCell(String value) {
@@ -280,65 +342,99 @@ class _JobScoutHomeState extends State<JobScoutHome> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      bottomNavigationBar: const _CopyrightBar(),
       body: SafeArea(
-        child: Column(
-          children: [
-            _buildHeader(),
-            Expanded(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final width = constraints.maxWidth < 1080
-                      ? 1080.0
-                      : constraints.maxWidth;
-                  return SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: SizedBox(
-                      width: width,
-                      height: constraints.maxHeight,
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(22, 16, 22, 22),
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: AppColors.surface,
-                            borderRadius: BorderRadius.circular(22),
-                            border: Border.all(color: AppColors.line),
-                            boxShadow: const [
-                              BoxShadow(
-                                color: Color(0x18142A2A),
-                                blurRadius: 34,
-                                offset: Offset(0, 12),
-                              ),
-                            ],
-                          ),
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(21),
-                            child: Row(
-                              children: [
-                                SizedBox(
-                                  width: 370,
-                                  child: _buildSearchPanel(),
-                                ),
-                                Expanded(child: _buildResultsPanel()),
-                              ],
-                            ),
-                          ),
+        child: LayoutBuilder(
+          builder: (context, outerConstraints) {
+            final isMobile = outerConstraints.maxWidth < 760;
+            return Column(
+              children: [
+                _buildHeader(compact: isMobile),
+                if (isMobile)
+                  Material(
+                    color: AppColors.surface,
+                    child: TabBar(
+                      controller: _mobileTabController,
+                      labelColor: AppColors.deep,
+                      unselectedLabelColor: AppColors.muted,
+                      indicatorColor: AppColors.coral,
+                      indicatorWeight: 3,
+                      tabs: const [
+                        Tab(icon: Icon(Icons.tune, size: 18), text: 'Search'),
+                        Tab(
+                          icon: Icon(Icons.work_outline, size: 18),
+                          text: 'Results',
                         ),
-                      ),
+                      ],
                     ),
-                  );
-                },
-              ),
-            ),
-          ],
+                  ),
+                Expanded(
+                  child: isMobile
+                      ? TabBarView(
+                          controller: _mobileTabController,
+                          children: [_buildSearchPanel(), _buildResultsPanel()],
+                        )
+                      : LayoutBuilder(
+                          builder: (context, constraints) {
+                            final width = constraints.maxWidth < 1080
+                                ? 1080.0
+                                : constraints.maxWidth;
+                            return SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: SizedBox(
+                                width: width,
+                                height: constraints.maxHeight,
+                                child: Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    22,
+                                    16,
+                                    22,
+                                    22,
+                                  ),
+                                  child: DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      color: AppColors.surface,
+                                      borderRadius: BorderRadius.circular(22),
+                                      border: Border.all(color: AppColors.line),
+                                      boxShadow: const [
+                                        BoxShadow(
+                                          color: Color(0x18142A2A),
+                                          blurRadius: 34,
+                                          offset: Offset(0, 12),
+                                        ),
+                                      ],
+                                    ),
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(21),
+                                      child: Row(
+                                        children: [
+                                          SizedBox(
+                                            width: 370,
+                                            child: _buildSearchPanel(),
+                                          ),
+                                          Expanded(child: _buildResultsPanel()),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            );
+          },
         ),
       ),
     );
   }
 
-  Widget _buildHeader() {
+  Widget _buildHeader({required bool compact}) {
     return Container(
-      height: 74,
-      padding: const EdgeInsets.symmetric(horizontal: 28),
+      height: compact ? 62 : 74,
+      padding: EdgeInsets.symmetric(horizontal: compact ? 16 : 28),
       decoration: const BoxDecoration(
         border: Border(bottom: BorderSide(color: AppColors.line)),
       ),
@@ -395,15 +491,18 @@ class _JobScoutHomeState extends State<JobScoutHome> {
             ),
           ),
           const SizedBox(width: 9),
-          const Text(
-            'PUBLIC LISTINGS · MALAYSIA · WINDOWS APP',
-            style: TextStyle(
-              color: AppColors.muted,
-              fontSize: 10,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 1.2,
+          if (!compact)
+            const Text(
+              'PUBLIC LISTINGS · MALAYSIA · ANDROID · IOS · WINDOWS',
+              style: TextStyle(
+                color: AppColors.muted,
+                fontSize: 10,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.2,
+              ),
             ),
-          ),
+          if (compact)
+            const Icon(Icons.smartphone, color: AppColors.teal, size: 20),
         ],
       ),
     );
@@ -412,312 +511,336 @@ class _JobScoutHomeState extends State<JobScoutHome> {
   Widget _buildSearchPanel() {
     return ColoredBox(
       color: AppColors.deep,
-      child: ListView(
-        padding: const EdgeInsets.all(26),
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _Eyebrow('SEARCH SETUP'),
-                    SizedBox(height: 7),
-                    Text(
-                      'What are you looking for?',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 20,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: -0.5,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              TextButton(
-                onPressed: () =>
-                    setState(() => _keywords = [..._defaultKeywords]),
-                style: TextButton.styleFrom(
-                  foregroundColor: const Color(0x99FFFFFF),
-                  textStyle: const TextStyle(fontSize: 10),
-                ),
-                child: const Text('Reset'),
-              ),
-            ],
-          ),
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 22),
-            child: Divider(color: Color(0x25FFFFFF), height: 1),
-          ),
-          const _FieldLabel('Job title keywords'),
-          const SizedBox(height: 5),
-          const Text(
-            'Each term is searched, then duplicate jobs are removed.',
-            style: TextStyle(color: Color(0x88FFFFFF), fontSize: 10),
-          ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 6,
-            runSpacing: 7,
-            children: _keywords
-                .map(
-                  (keyword) => InputChip(
-                    label: Text(keyword),
-                    onDeleted: () => setState(() => _keywords.remove(keyword)),
-                    deleteIcon: const Icon(Icons.close, size: 13),
-                    labelStyle: const TextStyle(
-                      color: AppColors.deep,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w800,
-                    ),
-                    deleteIconColor: AppColors.deep,
-                    backgroundColor: AppColors.lime,
-                    side: const BorderSide(color: AppColors.lime),
-                    surfaceTintColor: Colors.transparent,
-                    shape: const StadiumBorder(),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                )
-                .toList(),
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _keywordController,
-                  onSubmitted: (_) => _addKeyword(),
-                  maxLength: 60,
-                  style: const TextStyle(color: Colors.white, fontSize: 12),
-                  decoration: _darkInputDecoration(
-                    'Add another title',
-                  ).copyWith(counterText: ''),
-                ),
-              ),
-              const SizedBox(width: 7),
-              IconButton.filled(
-                onPressed: _addKeyword,
-                style: IconButton.styleFrom(
-                  backgroundColor: AppColors.lime,
-                  foregroundColor: AppColors.deep,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(9),
-                  ),
-                ),
-                tooltip: 'Add keyword',
-                icon: const Icon(Icons.add, size: 18),
-              ),
-            ],
-          ),
-          Align(
-            alignment: Alignment.centerRight,
-            child: Text(
-              '${_keywords.length}/12 keywords',
-              style: const TextStyle(color: Color(0x66FFFFFF), fontSize: 9),
-            ),
-          ),
-          const SizedBox(height: 20),
-          const _FieldLabel('Location'),
-          const SizedBox(height: 7),
-          TextField(
-            controller: _locationController,
-            maxLength: 80,
-            style: const TextStyle(color: Colors.white, fontSize: 12),
-            decoration: _darkInputDecoration('All Malaysia').copyWith(
-              counterText: '',
-              prefixIcon: const Padding(
-                padding: EdgeInsets.only(left: 12, right: 9),
-                child: Center(
-                  widthFactor: 1,
-                  child: Text(
-                    'MY',
-                    style: TextStyle(
-                      color: AppColors.lime,
-                      fontSize: 9,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 20),
-          const _FieldLabel('Result cap'),
-          const SizedBox(height: 7),
-          SegmentedButton<int>(
-            segments: const [
-              ButtonSegment(value: 100, label: Text('100')),
-              ButtonSegment(value: 200, label: Text('200')),
-              ButtonSegment(value: 300, label: Text('300')),
-            ],
-            selected: {_resultCap},
-            onSelectionChanged: (selection) {
-              setState(() => _resultCap = selection.first);
-            },
-            style: ButtonStyle(
-              visualDensity: VisualDensity.compact,
-              textStyle: const WidgetStatePropertyAll(
-                TextStyle(fontSize: 10, fontWeight: FontWeight.w800),
-              ),
-              foregroundColor: WidgetStateProperty.resolveWith(
-                (states) => states.contains(WidgetState.selected)
-                    ? AppColors.deep
-                    : Colors.white70,
-              ),
-              backgroundColor: WidgetStateProperty.resolveWith(
-                (states) => states.contains(WidgetState.selected)
-                    ? AppColors.lime
-                    : const Color(0x12FFFFFF),
-              ),
-              side: const WidgetStatePropertyAll(
-                BorderSide(color: Color(0x28FFFFFF)),
-              ),
-            ),
-            showSelectedIcon: false,
-          ),
-          const SizedBox(height: 7),
-          const Text(
-            'Results are displayed 100 per page.',
-            style: TextStyle(color: Color(0x77FFFFFF), fontSize: 9),
-          ),
-          const SizedBox(height: 18),
-          Material(
-            type: MaterialType.transparency,
-            child: SwitchListTile(
-              value: _strictTitle,
-              onChanged: (value) => setState(() => _strictTitle = value),
-              contentPadding: EdgeInsets.zero,
-              activeThumbColor: AppColors.lime,
-              activeTrackColor: const Color(0x5539A66B),
-              title: const Text(
-                'Match the job title',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              subtitle: const Text(
-                'Exclude loosely related results.',
-                style: TextStyle(color: Color(0x77FFFFFF), fontSize: 9),
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: const Color(0x24000000),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Row(
+      child: Scrollbar(
+        controller: _searchPanelScrollController,
+        thumbVisibility: true,
+        trackVisibility: true,
+        interactive: true,
+        thickness: 10,
+        radius: const Radius.circular(10),
+        child: ListView(
+          controller: _searchPanelScrollController,
+          primary: false,
+          padding: const EdgeInsets.fromLTRB(26, 26, 18, 26),
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Container(
-                  width: 40,
-                  height: 42,
-                  decoration: BoxDecoration(
-                    color: AppColors.surface,
-                    borderRadius: BorderRadius.circular(7),
-                  ),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(
-                        '${DateTime.now().day}',
-                        style: const TextStyle(
-                          color: AppColors.deep,
-                          fontSize: 16,
-                          height: 1,
-                          fontWeight: FontWeight.w900,
-                        ),
-                      ),
-                      const SizedBox(height: 3),
-                      const Text(
-                        '3 DAYS',
-                        style: TextStyle(
-                          color: AppColors.deep,
-                          fontSize: 6,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: 0.7,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 11),
                 const Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      _Eyebrow('SEARCH SETUP'),
+                      SizedBox(height: 7),
                       Text(
-                        'Today through 3 days ago',
+                        'What are you looking for?',
                         style: TextStyle(
                           color: Colors.white,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
+                          fontSize: 20,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.5,
                         ),
-                      ),
-                      SizedBox(height: 3),
-                      Text(
-                        'Asia/Kuala Lumpur time',
-                        style: TextStyle(color: Color(0x77FFFFFF), fontSize: 9),
                       ),
                     ],
                   ),
                 ),
-                const Text(
-                  'LOCKED',
-                  style: TextStyle(
-                    color: AppColors.lime,
-                    fontSize: 7,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: 1,
+                TextButton(
+                  onPressed: () =>
+                      setState(() => _keywords = [...defaultJobKeywords]),
+                  style: TextButton.styleFrom(
+                    foregroundColor: const Color(0x99FFFFFF),
+                    textStyle: const TextStyle(fontSize: 10),
                   ),
+                  child: const Text('Reset'),
                 ),
               ],
             ),
-          ),
-          const SizedBox(height: 20),
-          FilledButton(
-            onPressed: _searching ? null : _runSearch,
-            style: FilledButton.styleFrom(
-              backgroundColor: AppColors.coral,
-              disabledBackgroundColor: const Color(0x99F26B4F),
-              minimumSize: const Size.fromHeight(47),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 22),
+              child: Divider(color: Color(0x25FFFFFF), height: 1),
+            ),
+            const _FieldLabel('Job title keywords'),
+            const SizedBox(height: 5),
+            const Text(
+              'Each term is searched, then duplicate jobs are removed.',
+              style: TextStyle(color: Color(0x88FFFFFF), fontSize: 10),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 6,
+              runSpacing: 7,
+              children: _keywords
+                  .map(
+                    (keyword) => InputChip(
+                      label: Text(keyword),
+                      onDeleted: () =>
+                          setState(() => _keywords.remove(keyword)),
+                      deleteIcon: const Icon(Icons.close, size: 13),
+                      labelStyle: const TextStyle(
+                        color: AppColors.deep,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                      ),
+                      deleteIconColor: AppColors.deep,
+                      backgroundColor: AppColors.lime,
+                      side: const BorderSide(color: AppColors.lime),
+                      surfaceTintColor: Colors.transparent,
+                      shape: const StadiumBorder(),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  )
+                  .toList(),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _keywordController,
+                    onSubmitted: (_) => _addKeyword(),
+                    maxLength: 60,
+                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                    decoration: _darkInputDecoration(
+                      'Add another title',
+                    ).copyWith(counterText: ''),
+                  ),
+                ),
+                const SizedBox(width: 7),
+                IconButton.filled(
+                  onPressed: _addKeyword,
+                  style: IconButton.styleFrom(
+                    backgroundColor: AppColors.lime,
+                    foregroundColor: AppColors.deep,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(9),
+                    ),
+                  ),
+                  tooltip: 'Add keyword',
+                  icon: const Icon(Icons.add, size: 18),
+                ),
+              ],
+            ),
+            Align(
+              alignment: Alignment.centerRight,
+              child: Text(
+                '${_keywords.length}/30 keywords',
+                style: const TextStyle(color: Color(0x66FFFFFF), fontSize: 9),
               ),
             ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  _searching
-                      ? 'Searching public listings…'
-                      : 'Find the latest jobs',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w800,
+            const SizedBox(height: 20),
+            const _FieldLabel('Malaysia coverage'),
+            const SizedBox(height: 7),
+            TextField(
+              controller: _locationController,
+              maxLength: 80,
+              style: const TextStyle(color: Colors.white, fontSize: 12),
+              decoration: _darkInputDecoration('All Malaysia').copyWith(
+                counterText: '',
+                prefixIcon: const Padding(
+                  padding: EdgeInsets.only(left: 12, right: 9),
+                  child: Center(
+                    widthFactor: 1,
+                    child: Text(
+                      'MY',
+                      style: TextStyle(
+                        color: AppColors.lime,
+                        fontSize: 9,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
                   ),
                 ),
-                const Icon(Icons.north_east, color: Colors.white, size: 17),
+              ),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              '“Whole Malaysia” includes every Malaysian state, federal territory, city, and district. Enter a place only when you want to narrow the search.',
+              style: TextStyle(
+                color: Color(0x88FFFFFF),
+                fontSize: 9,
+                height: 1.35,
+              ),
+            ),
+            const SizedBox(height: 20),
+            const _FieldLabel('Result cap'),
+            const SizedBox(height: 7),
+            SegmentedButton<int>(
+              segments: const [
+                ButtonSegment(value: 100, label: Text('100')),
+                ButtonSegment(value: 200, label: Text('200')),
+                ButtonSegment(value: 300, label: Text('300')),
               ],
+              selected: {_resultCap},
+              onSelectionChanged: (selection) {
+                setState(() => _resultCap = selection.first);
+              },
+              style: ButtonStyle(
+                visualDensity: VisualDensity.compact,
+                textStyle: const WidgetStatePropertyAll(
+                  TextStyle(fontSize: 10, fontWeight: FontWeight.w800),
+                ),
+                foregroundColor: WidgetStateProperty.resolveWith(
+                  (states) => states.contains(WidgetState.selected)
+                      ? AppColors.deep
+                      : Colors.white70,
+                ),
+                backgroundColor: WidgetStateProperty.resolveWith(
+                  (states) => states.contains(WidgetState.selected)
+                      ? AppColors.lime
+                      : const Color(0x12FFFFFF),
+                ),
+                side: const WidgetStatePropertyAll(
+                  BorderSide(color: Color(0x28FFFFFF)),
+                ),
+              ),
+              showSelectedIcon: false,
             ),
-          ),
-          const SizedBox(height: 10),
-          const Text(
-            'Uses public pages only. Search at a considerate pace and review JobStreet’s terms.',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: Color(0x66FFFFFF),
-              fontSize: 8,
-              height: 1.4,
+            const SizedBox(height: 7),
+            const Text(
+              'Results are displayed 100 per page.',
+              style: TextStyle(color: Color(0x77FFFFFF), fontSize: 9),
             ),
-          ),
-        ],
+            const SizedBox(height: 18),
+            Material(
+              type: MaterialType.transparency,
+              child: SwitchListTile(
+                value: _includeRelatedRoles,
+                onChanged: (value) =>
+                    setState(() => _includeRelatedRoles = value),
+                contentPadding: EdgeInsets.zero,
+                activeThumbColor: AppColors.lime,
+                activeTrackColor: const Color(0x5539A66B),
+                title: const Text(
+                  'Include related roles',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                subtitle: const Text(
+                  'Match titles, job details, and related role terms.',
+                  style: TextStyle(color: Color(0x77FFFFFF), fontSize: 9),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0x24000000),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 40,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: AppColors.surface,
+                      borderRadius: BorderRadius.circular(7),
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          '${DateTime.now().day}',
+                          style: const TextStyle(
+                            color: AppColors.deep,
+                            fontSize: 16,
+                            height: 1,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        const Text(
+                          '3 DAYS',
+                          style: TextStyle(
+                            color: AppColors.deep,
+                            fontSize: 6,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 0.7,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 11),
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Today through 3 days ago',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        SizedBox(height: 3),
+                        Text(
+                          'Asia/Kuala Lumpur time',
+                          style: TextStyle(
+                            color: Color(0x77FFFFFF),
+                            fontSize: 9,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Text(
+                    'LOCKED',
+                    style: TextStyle(
+                      color: AppColors.lime,
+                      fontSize: 7,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 1,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+            FilledButton(
+              onPressed: _searching ? null : _runSearch,
+              style: FilledButton.styleFrom(
+                backgroundColor: AppColors.coral,
+                disabledBackgroundColor: const Color(0x99F26B4F),
+                minimumSize: const Size.fromHeight(47),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    _searching
+                        ? 'Searching public listings…'
+                        : 'Find the latest jobs',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const Icon(Icons.north_east, color: Colors.white, size: 17),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            const Text(
+              'Uses public pages only. Search at a considerate pace and review JobStreet’s terms.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: Color(0x66FFFFFF),
+                fontSize: 8,
+                height: 1.4,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -748,61 +871,85 @@ class _JobScoutHomeState extends State<JobScoutHome> {
   }
 
   Widget _buildEmptyState() {
-    return Container(
-      color: AppColors.surface,
-      alignment: Alignment.center,
-      padding: const EdgeInsets.all(45),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 116,
-            height: 116,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: AppColors.mint,
-              border: Border.all(color: const Color(0x441F6B65)),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 700;
+        return Container(
+          color: AppColors.surface,
+          alignment: Alignment.center,
+          padding: EdgeInsets.all(compact ? 20 : 45),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: compact ? 96 : 116,
+                  height: compact ? 96 : 116,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: AppColors.mint,
+                    border: Border.all(color: const Color(0x441F6B65)),
+                  ),
+                  child: Icon(
+                    Icons.radar,
+                    size: compact ? 47 : 57,
+                    color: AppColors.teal,
+                  ),
+                ),
+                SizedBox(height: compact ? 20 : 28),
+                const _Eyebrow('READY WHEN YOU ARE'),
+                const SizedBox(height: 11),
+                Text(
+                  'Your shortlist starts here.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: AppColors.ink,
+                    fontSize: compact ? 27 : 36,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: compact ? -0.8 : -1.6,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                const SizedBox(
+                  width: 470,
+                  child: Text(
+                    'Set your keywords, then collect matching developer roles posted within the last 3 days across Malaysia.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: AppColors.muted,
+                      fontSize: 13,
+                      height: 1.55,
+                    ),
+                  ),
+                ),
+                SizedBox(height: compact ? 20 : 28),
+                if (compact)
+                  const Wrap(
+                    alignment: WrapAlignment.center,
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      _StepPill(number: '1', label: 'SEARCH'),
+                      _StepPill(number: '2', label: 'REVIEW'),
+                      _StepPill(number: '3', label: 'EXPORT'),
+                    ],
+                  )
+                else
+                  const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _StepPill(number: '1', label: 'SEARCH'),
+                      _StepLine(),
+                      _StepPill(number: '2', label: 'REVIEW'),
+                      _StepLine(),
+                      _StepPill(number: '3', label: 'EXPORT'),
+                    ],
+                  ),
+              ],
             ),
-            child: const Icon(Icons.radar, size: 57, color: AppColors.teal),
           ),
-          const SizedBox(height: 28),
-          const _Eyebrow('READY WHEN YOU ARE'),
-          const SizedBox(height: 11),
-          const Text(
-            'Your shortlist starts here.',
-            style: TextStyle(
-              color: AppColors.ink,
-              fontSize: 36,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -1.6,
-            ),
-          ),
-          const SizedBox(height: 10),
-          const SizedBox(
-            width: 470,
-            child: Text(
-              'Set your keywords, then collect matching developer roles posted within the last 3 days across Malaysia.',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color: AppColors.muted,
-                fontSize: 13,
-                height: 1.55,
-              ),
-            ),
-          ),
-          const SizedBox(height: 28),
-          const Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _StepPill(number: '1', label: 'SEARCH'),
-              _StepLine(),
-              _StepPill(number: '2', label: 'REVIEW'),
-              _StepLine(),
-              _StepPill(number: '3', label: 'EXPORT'),
-            ],
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -922,222 +1069,296 @@ class _JobScoutHomeState extends State<JobScoutHome> {
     final result = _result!;
     final companyCount = result.jobs.map((job) => job.company).toSet().length;
     final time = TimeOfDay.fromDateTime(result.completedAt).format(context);
-    return ColoredBox(
-      color: AppColors.surface,
-      child: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(30, 25, 30, 20),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _Eyebrow('SEARCH COMPLETE · $time'),
-                      const SizedBox(height: 7),
-                      Text(
-                        '${result.jobs.length} recent roles found',
-                        style: const TextStyle(
-                          color: AppColors.ink,
-                          fontSize: 31,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: -1.4,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 700;
+        final summary = Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _Eyebrow('SEARCH COMPLETE · $time'),
+            const SizedBox(height: 7),
+            Text(
+              '${result.jobs.length} recent roles found',
+              style: TextStyle(
+                color: AppColors.ink,
+                fontSize: compact ? 24 : 31,
+                fontWeight: FontWeight.w800,
+                letterSpacing: compact ? -0.8 : -1.4,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '${_locationController.text.trim().isEmpty ? 'Across Malaysia' : _locationController.text.trim()} · Malaysia verified · relevance ranked',
+              style: const TextStyle(color: AppColors.muted, fontSize: 10),
+            ),
+          ],
+        );
+        final exportButton = Builder(
+          builder: (shareContext) => OutlinedButton.icon(
+            onPressed: _filteredJobs.isEmpty
+                ? null
+                : () => _exportCsv(shareContext: shareContext),
+            icon: const Icon(Icons.ios_share, size: 15),
+            label: const Text('EXPORT CSV'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppColors.ink,
+              side: const BorderSide(color: AppColors.ink),
+              textStyle: const TextStyle(
+                fontSize: 9,
+                fontWeight: FontWeight.w900,
+                letterSpacing: 0.8,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
+            ),
+          ),
+        );
+        final textFilter = TextField(
+          controller: _filterController,
+          onChanged: (_) => setState(() => _page = 1),
+          style: const TextStyle(fontSize: 11),
+          decoration: _lightInputDecoration(
+            'Filter title, company, or location…',
+            Icons.search,
+          ),
+        );
+        final arrangementFilter = SizedBox(
+          width: 140,
+          child: DropdownButtonFormField<String>(
+            initialValue: _arrangement,
+            decoration: _lightInputDecoration(null, Icons.work_outline),
+            style: const TextStyle(color: AppColors.ink, fontSize: 10),
+            items: ['All', 'Remote', 'Hybrid', 'On-site']
+                .map(
+                  (value) => DropdownMenuItem(value: value, child: Text(value)),
+                )
+                .toList(),
+            onChanged: (value) {
+              setState(() {
+                _arrangement = value ?? 'All';
+                _page = 1;
+              });
+            },
+          ),
+        );
+
+        return ColoredBox(
+          color: AppColors.surface,
+          child: Column(
+            children: [
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  compact ? 16 : 30,
+                  compact ? 16 : 25,
+                  compact ? 16 : 30,
+                  compact ? 14 : 20,
+                ),
+                child: compact
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          summary,
+                          const SizedBox(height: 12),
+                          exportButton,
+                        ],
+                      )
+                    : Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Expanded(child: summary),
+                          exportButton,
+                        ],
+                      ),
+              ),
+              Container(
+                decoration: const BoxDecoration(
+                  border: Border.symmetric(
+                    horizontal: BorderSide(color: AppColors.line),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    _Stat(
+                      label: 'ROLES',
+                      value: '${result.jobs.length}',
+                      compact: compact,
+                    ),
+                    _Stat(
+                      label: 'COMPANIES',
+                      value: '$companyCount',
+                      compact: compact,
+                    ),
+                    _Stat(
+                      label: 'FRESHEST',
+                      value: result.jobs.isEmpty
+                          ? '—'
+                          : result.jobs.first.relativeAge(),
+                      compact: compact,
+                    ),
+                    _Stat(
+                      label: 'PAGES CHECKED',
+                      value: '${result.successfulRequests}',
+                      compact: compact,
+                    ),
+                  ],
+                ),
+              ),
+              if (result.warnings.isNotEmpty)
+                Container(
+                  width: double.infinity,
+                  margin: EdgeInsets.fromLTRB(
+                    compact ? 16 : 30,
+                    16,
+                    compact ? 16 : 30,
+                    0,
+                  ),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFF4D8),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: const Color(0xFFEBD89E)),
+                  ),
+                  child: const Text(
+                    'Some keyword pages could not be read, but the available results are shown.',
+                    style: TextStyle(color: Color(0xFF775D20), fontSize: 10),
+                  ),
+                ),
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  compact ? 16 : 30,
+                  16,
+                  compact ? 16 : 30,
+                  14,
+                ),
+                child: compact
+                    ? Column(
+                        children: [
+                          textFilter,
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              arrangementFilter,
+                              const Spacer(),
+                              Text(
+                                '${_filteredJobs.length} shown',
+                                style: const TextStyle(
+                                  color: AppColors.muted,
+                                  fontSize: 10,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      )
+                    : Row(
+                        children: [
+                          Expanded(child: textFilter),
+                          const SizedBox(width: 12),
+                          arrangementFilter,
+                          const SizedBox(width: 14),
+                          Text(
+                            '${_filteredJobs.length} shown',
+                            style: const TextStyle(
+                              color: AppColors.muted,
+                              fontSize: 10,
+                            ),
+                          ),
+                        ],
+                      ),
+              ),
+              if (!compact) const _ResultHeader(),
+              Expanded(
+                child: _visibleJobs.isEmpty
+                    ? Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Text(
+                              'No roles match these filters.',
+                              style: TextStyle(
+                                color: AppColors.ink,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: () {
+                                setState(() {
+                                  _filterController.clear();
+                                  _arrangement = 'All';
+                                });
+                              },
+                              child: const Text('Clear filters'),
+                            ),
+                          ],
+                        ),
+                      )
+                    : Scrollbar(
+                        controller: _resultsScrollController,
+                        thumbVisibility: !compact,
+                        trackVisibility: !compact,
+                        interactive: !compact,
+                        thickness: 11,
+                        radius: const Radius.circular(10),
+                        child: ListView.separated(
+                          controller: _resultsScrollController,
+                          primary: false,
+                          padding: EdgeInsets.only(right: compact ? 0 : 12),
+                          itemCount: _visibleJobs.length,
+                          separatorBuilder: (_, _) =>
+                              const Divider(height: 1, color: AppColors.line),
+                          itemBuilder: (context, index) {
+                            final job = _visibleJobs[index];
+                            return _JobRow(
+                              number: (_page - 1) * _pageSize + index + 1,
+                              job: job,
+                              onOpen: () => _openJob(job),
+                            );
+                          },
                         ),
                       ),
-                      const SizedBox(height: 4),
+              ),
+              if (_pageCount > 1)
+                Container(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: compact ? 12 : 30,
+                    vertical: 12,
+                  ),
+                  decoration: const BoxDecoration(
+                    border: Border(top: BorderSide(color: AppColors.line)),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      OutlinedButton(
+                        onPressed: _page == 1
+                            ? null
+                            : () => setState(() => _page -= 1),
+                        child: Text(compact ? '←' : '← Previous'),
+                      ),
                       Text(
-                        '${_locationController.text.trim().isEmpty ? 'Across Malaysia' : _locationController.text.trim()} · newest first · duplicates removed',
+                        compact
+                            ? '$_page / $_pageCount'
+                            : 'Page $_page of $_pageCount · 100 per page',
                         style: const TextStyle(
                           color: AppColors.muted,
                           fontSize: 10,
                         ),
                       ),
+                      OutlinedButton(
+                        onPressed: _page == _pageCount
+                            ? null
+                            : () => setState(() => _page += 1),
+                        child: Text(compact ? '→' : 'Next →'),
+                      ),
                     ],
                   ),
                 ),
-                OutlinedButton.icon(
-                  onPressed: _filteredJobs.isEmpty ? null : _exportCsv,
-                  icon: const Icon(Icons.download, size: 15),
-                  label: const Text('EXPORT CSV'),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: AppColors.ink,
-                    side: const BorderSide(color: AppColors.ink),
-                    textStyle: const TextStyle(
-                      fontSize: 9,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 0.8,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                  ),
-                ),
-              ],
-            ),
+            ],
           ),
-          Container(
-            decoration: const BoxDecoration(
-              border: Border.symmetric(
-                horizontal: BorderSide(color: AppColors.line),
-              ),
-            ),
-            child: Row(
-              children: [
-                _Stat(label: 'ROLES', value: '${result.jobs.length}'),
-                _Stat(label: 'COMPANIES', value: '$companyCount'),
-                _Stat(
-                  label: 'FRESHEST',
-                  value: result.jobs.isEmpty
-                      ? '—'
-                      : result.jobs.first.relativeAge(),
-                ),
-                _Stat(
-                  label: 'PAGES CHECKED',
-                  value: '${result.successfulRequests}',
-                ),
-              ],
-            ),
-          ),
-          if (result.warnings.isNotEmpty)
-            Container(
-              width: double.infinity,
-              margin: const EdgeInsets.fromLTRB(30, 16, 30, 0),
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: const Color(0xFFFFF4D8),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: const Color(0xFFEBD89E)),
-              ),
-              child: const Text(
-                'Some keyword pages could not be read, but the available results are shown.',
-                style: TextStyle(color: Color(0xFF775D20), fontSize: 10),
-              ),
-            ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(30, 16, 30, 14),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _filterController,
-                    onChanged: (_) => setState(() => _page = 1),
-                    style: const TextStyle(fontSize: 11),
-                    decoration: _lightInputDecoration(
-                      'Filter title, company, or location…',
-                      Icons.search,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                SizedBox(
-                  width: 140,
-                  child: DropdownButtonFormField<String>(
-                    initialValue: _arrangement,
-                    decoration: _lightInputDecoration(null, Icons.work_outline),
-                    style: const TextStyle(color: AppColors.ink, fontSize: 10),
-                    items: ['All', 'Remote', 'Hybrid', 'On-site']
-                        .map(
-                          (value) => DropdownMenuItem(
-                            value: value,
-                            child: Text(value),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (value) {
-                      setState(() {
-                        _arrangement = value ?? 'All';
-                        _page = 1;
-                      });
-                    },
-                  ),
-                ),
-                const SizedBox(width: 14),
-                Text(
-                  '${_filteredJobs.length} shown',
-                  style: const TextStyle(color: AppColors.muted, fontSize: 10),
-                ),
-              ],
-            ),
-          ),
-          const _ResultHeader(),
-          Expanded(
-            child: _visibleJobs.isEmpty
-                ? Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Text(
-                          'No roles match these filters.',
-                          style: TextStyle(
-                            color: AppColors.ink,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: () {
-                            setState(() {
-                              _filterController.clear();
-                              _arrangement = 'All';
-                            });
-                          },
-                          child: const Text('Clear filters'),
-                        ),
-                      ],
-                    ),
-                  )
-                : Scrollbar(
-                    thumbVisibility: true,
-                    child: ListView.separated(
-                      itemCount: _visibleJobs.length,
-                      separatorBuilder: (_, _) =>
-                          const Divider(height: 1, color: AppColors.line),
-                      itemBuilder: (context, index) {
-                        final job = _visibleJobs[index];
-                        return _JobRow(
-                          number: (_page - 1) * _pageSize + index + 1,
-                          job: job,
-                          onOpen: () => _openJob(job),
-                        );
-                      },
-                    ),
-                  ),
-          ),
-          if (_pageCount > 1)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 30, vertical: 12),
-              decoration: const BoxDecoration(
-                border: Border(top: BorderSide(color: AppColors.line)),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  OutlinedButton(
-                    onPressed: _page == 1
-                        ? null
-                        : () => setState(() => _page -= 1),
-                    child: const Text('← Previous'),
-                  ),
-                  Text(
-                    'Page $_page of $_pageCount · 100 per page',
-                    style: const TextStyle(
-                      color: AppColors.muted,
-                      fontSize: 10,
-                    ),
-                  ),
-                  OutlinedButton(
-                    onPressed: _page == _pageCount
-                        ? null
-                        : () => setState(() => _page += 1),
-                    child: const Text('Next →'),
-                  ),
-                ],
-              ),
-            ),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -1175,6 +1396,34 @@ class _Eyebrow extends StatelessWidget {
         fontSize: 9,
         fontWeight: FontWeight.w900,
         letterSpacing: 1.4,
+      ),
+    );
+  }
+}
+
+class _CopyrightBar extends StatelessWidget {
+  const _CopyrightBar();
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      top: false,
+      child: Container(
+        height: 42,
+        alignment: Alignment.center,
+        decoration: const BoxDecoration(
+          color: AppColors.deep,
+          border: Border(top: BorderSide(color: AppColors.teal)),
+        ),
+        child: const Text(
+          'Copyright TOMMY PEYEI',
+          style: TextStyle(
+            color: AppColors.lime,
+            fontSize: 10,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 1.2,
+          ),
+        ),
       ),
     );
   }
@@ -1253,15 +1502,19 @@ class _StepLine extends StatelessWidget {
 }
 
 class _Stat extends StatelessWidget {
-  const _Stat({required this.label, required this.value});
+  const _Stat({required this.label, required this.value, this.compact = false});
   final String label;
   final String value;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     return Expanded(
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 13),
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 8 : 20,
+          vertical: compact ? 10 : 13,
+        ),
         decoration: const BoxDecoration(
           border: Border(right: BorderSide(color: AppColors.line)),
         ),
@@ -1272,7 +1525,7 @@ class _Stat extends StatelessWidget {
               label,
               style: const TextStyle(
                 color: AppColors.muted,
-                fontSize: 7,
+                fontSize: 6.5,
                 fontWeight: FontWeight.w800,
                 letterSpacing: 1,
               ),
@@ -1281,9 +1534,9 @@ class _Stat extends StatelessWidget {
             Text(
               value,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
+              style: TextStyle(
                 color: AppColors.ink,
-                fontSize: 17,
+                fontSize: compact ? 13 : 17,
                 fontWeight: FontWeight.w800,
                 letterSpacing: -0.5,
               ),
@@ -1336,6 +1589,118 @@ class _JobRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 620) return _buildCompactRow();
+        return _buildWideRow();
+      },
+    );
+  }
+
+  Widget _buildCompactRow() {
+    return Container(
+      constraints: const BoxConstraints(minHeight: 122),
+      padding: const EdgeInsets.fromLTRB(14, 14, 12, 14),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 28,
+            child: Text(
+              number.toString().padLeft(2, '0'),
+              style: const TextStyle(color: Color(0xFF9AA7A3), fontSize: 8),
+            ),
+          ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 5,
+                  runSpacing: 4,
+                  children: [
+                    _Tag(text: job.relevanceLabel, muted: true),
+                    ...job.matchedKeywords
+                        .take(2)
+                        .map((keyword) => _Tag(text: keyword)),
+                    if (job.arrangement.isNotEmpty)
+                      _Tag(text: job.arrangement, muted: true),
+                  ],
+                ),
+                const SizedBox(height: 7),
+                Text(
+                  job.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppColors.ink,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.25,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  job.company.isEmpty ? 'Company not listed' : job.company,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppColors.teal,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  job.location,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppColors.muted,
+                    fontSize: 9,
+                    height: 1.35,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  '${job.relativeAge()} · ${job.malaysiaDateTimeDisplay}',
+                  style: const TextStyle(
+                    color: AppColors.ink,
+                    fontSize: 9,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  '${job.salary.isEmpty ? 'Salary not listed' : job.salary} · '
+                  '${job.workType.isEmpty ? 'Work type not listed' : job.workType}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: AppColors.muted, fontSize: 8),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          SizedBox(
+            width: 38,
+            height: 38,
+            child: IconButton.outlined(
+              onPressed: onOpen,
+              tooltip: 'Open on JobStreet',
+              icon: const Icon(Icons.north_east, size: 16),
+              style: IconButton.styleFrom(
+                foregroundColor: AppColors.ink,
+                side: const BorderSide(color: AppColors.line),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildWideRow() {
     return Container(
       constraints: const BoxConstraints(minHeight: 96),
       padding: const EdgeInsets.fromLTRB(18, 15, 25, 15),
@@ -1361,6 +1726,7 @@ class _JobRow extends StatelessWidget {
                   spacing: 5,
                   runSpacing: 4,
                   children: [
+                    _Tag(text: job.relevanceLabel, muted: true),
                     ...job.matchedKeywords
                         .take(2)
                         .map((keyword) => _Tag(text: keyword)),

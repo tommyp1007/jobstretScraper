@@ -34,6 +34,8 @@ class JobListing {
     required this.classification,
     required this.url,
     required this.matchedKeywords,
+    this.relevanceScore = 0,
+    this.relevanceLabel = 'Relevant match',
   });
 
   final String id;
@@ -49,6 +51,8 @@ class JobListing {
   final String classification;
   final String url;
   final List<String> matchedKeywords;
+  int relevanceScore;
+  String relevanceLabel;
 
   String relativeAge({DateTime? now}) {
     final current = (now ?? DateTime.now()).toUtc();
@@ -75,6 +79,268 @@ class JobListing {
         '${malaysia.month.toString().padLeft(2, '0')} '
         '$hour:$minute $period';
   }
+}
+
+class ListingMatch {
+  const ListingMatch({required this.score, required this.label});
+
+  final int score;
+  final String label;
+}
+
+/// Applies the local quality checks that sit on top of JobStreet's search.
+///
+/// JobStreet remains the source of the listings, but this policy prevents a
+/// result from another country from slipping through and distinguishes direct
+/// keyword matches from closely related roles.
+class ListingMatchPolicy {
+  const ListingMatchPolicy();
+
+  static const _wholeMalaysiaNames = {
+    '',
+    'malaysia',
+    'all malaysia',
+    'whole malaysia',
+    'whole of malaysia',
+    'entire malaysia',
+    'across malaysia',
+    'nationwide',
+    'nationwide malaysia',
+  };
+
+  static const _ignoredKeywordWords = {
+    'a',
+    'an',
+    'and',
+    'for',
+    'job',
+    'jobs',
+    'junior',
+    'lead',
+    'of',
+    'position',
+    'role',
+    'senior',
+    'the',
+  };
+
+  static const _relatedWordGroups = [
+    {
+      'android',
+      'app',
+      'application',
+      'coder',
+      'coding',
+      'dart',
+      'develop',
+      'developer',
+      'development',
+      'engineer',
+      'engineering',
+      'flutter',
+      'frontend',
+      'backend',
+      'fullstack',
+      'ios',
+      'kotlin',
+      'mobile',
+      'programmer',
+      'programming',
+      'react',
+      'software',
+      'swift',
+      'web',
+    },
+    {
+      'architect',
+      'architecture',
+      'consultant',
+      'consulting',
+      'implementation',
+      'solution',
+      'solutions',
+      'systems',
+    },
+    {
+      'analysis',
+      'analyst',
+      'analytics',
+      'business',
+      'data',
+      'intelligence',
+      'reporting',
+    },
+    {
+      'account',
+      'accountant',
+      'accounting',
+      'audit',
+      'auditor',
+      'finance',
+      'financial',
+    },
+    {
+      'advertising',
+      'brand',
+      'campaign',
+      'content',
+      'digital',
+      'marketing',
+      'seo',
+      'social',
+    },
+    {'account', 'business', 'customer', 'sales', 'selling'},
+    {'designer', 'design', 'graphic', 'product', 'ui', 'ux'},
+    {
+      'hr',
+      'human',
+      'people',
+      'recruiter',
+      'recruiting',
+      'recruitment',
+      'resources',
+      'talent',
+    },
+  ];
+
+  bool isVerifiedMalaysiaListing(Map<String, dynamic> raw) =>
+      _malaysiaLocations(raw).isNotEmpty;
+
+  bool matchesRequestedLocation(
+    Map<String, dynamic> raw,
+    String requestedLocation,
+  ) {
+    final requested = _normalise(requestedLocation);
+    if (_wholeMalaysiaNames.contains(requested)) {
+      return isVerifiedMalaysiaListing(raw);
+    }
+
+    final requestedWords = _tokens(requestedLocation)
+        .where((word) => word != 'malaysia' && word != 'all' && word != 'whole')
+        .toSet();
+    if (requestedWords.isEmpty) return isVerifiedMalaysiaListing(raw);
+
+    final locationWords = <String>{};
+    for (final location in _malaysiaLocations(raw)) {
+      locationWords.addAll(_tokens('${location['label'] ?? ''}'));
+      final hierarchy = location['seoHierarchy'];
+      if (hierarchy is List) {
+        for (final item in hierarchy) {
+          if (item is Map) {
+            locationWords.addAll(_tokens('${item['contextualName'] ?? ''}'));
+          }
+        }
+      }
+    }
+    return requestedWords.every(locationWords.contains);
+  }
+
+  String locationForJobStreet(String requestedLocation) {
+    final requested = _normalise(requestedLocation);
+    return _wholeMalaysiaNames.contains(requested)
+        ? ''
+        : requestedLocation.trim();
+  }
+
+  ListingMatch? assessRelevance(
+    Map<String, dynamic> raw,
+    String keyword, {
+    required bool strictTitle,
+  }) {
+    final normalKeyword = _normalise(keyword);
+    if (normalKeyword.isEmpty) return null;
+
+    final title = _normalise('${raw['title'] ?? ''}');
+    final titleWords = _tokens(title);
+    final keywordWords = _tokens(
+      keyword,
+    ).where((word) => !_ignoredKeywordWords.contains(word)).toSet();
+    if (keywordWords.isEmpty) keywordWords.addAll(_tokens(keyword));
+
+    if (_containsPhrase(title, normalKeyword)) {
+      return const ListingMatch(score: 100, label: 'Exact title match');
+    }
+    if (keywordWords.isNotEmpty && keywordWords.every(titleWords.contains)) {
+      return const ListingMatch(score: 94, label: 'Strong title match');
+    }
+
+    if (strictTitle) return null;
+
+    final supportingText = _supportingText(raw);
+    final supportingWords = _tokens(supportingText);
+    final allWords = {...titleWords, ...supportingWords};
+    final directTitleHits = keywordWords.intersection(titleWords).length;
+
+    if (directTitleHits > 0) {
+      return const ListingMatch(score: 84, label: 'Related title match');
+    }
+    if (_containsPhrase(supportingText, normalKeyword) ||
+        (keywordWords.isNotEmpty && keywordWords.every(allWords.contains))) {
+      return const ListingMatch(score: 76, label: 'Keyword in job details');
+    }
+    if (keywordWords.intersection(supportingWords).isNotEmpty) {
+      return const ListingMatch(score: 68, label: 'Related keyword match');
+    }
+
+    final relatedWords = _relatedWordsFor(keywordWords);
+    if (relatedWords.intersection(titleWords).isNotEmpty) {
+      return const ListingMatch(score: 60, label: 'Related role');
+    }
+    if (relatedWords.intersection(supportingWords).isNotEmpty) {
+      return const ListingMatch(score: 52, label: 'Related job details');
+    }
+    return null;
+  }
+
+  List<Map<String, dynamic>> _malaysiaLocations(Map<String, dynamic> raw) {
+    final rawLocations = raw['locations'];
+    if (rawLocations is! List) return const [];
+    return rawLocations
+        .whereType<Map>()
+        .map((value) => value.map((key, item) => MapEntry('$key', item)))
+        // The country code is deliberately the only nationwide allow-list.
+        // This covers every Malaysian state, federal territory, city, and
+        // district without accidentally omitting smaller locations.
+        .where(
+          (location) =>
+              '${location['countryCode'] ?? ''}'.toUpperCase() == 'MY',
+        )
+        .toList();
+  }
+
+  String _supportingText(Map<String, dynamic> raw) {
+    final parts = <String>['${raw['teaser'] ?? ''}', '${raw['roleId'] ?? ''}'];
+    final bullets = raw['bulletPoints'];
+    if (bullets is List) parts.addAll(bullets.map((item) => '$item'));
+    final classifications = raw['classifications'];
+    if (classifications is List) {
+      for (final item in classifications.whereType<Map>()) {
+        for (final key in const ['classification', 'subclassification']) {
+          final value = item[key];
+          if (value is Map) parts.add('${value['description'] ?? ''}');
+        }
+      }
+    }
+    return _normalise(parts.join(' '));
+  }
+
+  Set<String> _relatedWordsFor(Set<String> keywordWords) {
+    final related = <String>{};
+    for (final group in _relatedWordGroups) {
+      if (group.intersection(keywordWords).isNotEmpty) related.addAll(group);
+    }
+    related.removeAll(keywordWords);
+    return related;
+  }
+
+  bool _containsPhrase(String value, String phrase) =>
+      ' $value '.contains(' $phrase ');
+
+  Set<String> _tokens(String value) =>
+      _normalise(value).split(' ').where((word) => word.length > 1).toSet();
+
+  String _normalise(String value) =>
+      value.toLowerCase().replaceAll(RegExp(r'[^a-z0-9+#.]+'), ' ').trim();
 }
 
 class SearchResult {
@@ -112,6 +378,9 @@ class _FetchOutcome {
 class JobstreetScraper {
   static const _searchUrl = 'https://my.jobstreet.com/jobs';
   static const _maxPagesPerKeyword = 5;
+  static const maxKeywords = 30;
+
+  final _matchPolicy = const ListingMatchPolicy();
 
   Future<SearchResult> search(
     SearchRequest request, {
@@ -164,7 +433,7 @@ class JobstreetScraper {
               (keyword) => _safeFetch(
                 client,
                 keyword: keyword,
-                location: request.location.trim(),
+                location: _matchPolicy.locationForJobStreet(request.location),
                 pageNumber: pageNumber,
               ),
             ),
@@ -197,27 +466,51 @@ class JobstreetScraper {
               final title = _string(rawJob['title']);
               if (listingDateText.isEmpty || title.isEmpty) continue;
 
+              if (!_matchPolicy.matchesRequestedLocation(
+                rawJob,
+                request.location,
+              )) {
+                continue;
+              }
+
               final listingDate = DateTime.tryParse(listingDateText);
               if (listingDate == null ||
                   listingDate.toUtc().isBefore(oldestAllowed)) {
                 continue;
               }
-              if (request.strictTitle && !_titleMatches(title, keywords)) {
-                continue;
-              }
+              final relevance = _matchPolicy.assessRelevance(
+                rawJob,
+                outcome.keyword,
+                strictTitle: request.strictTitle,
+              );
+              if (relevance == null) continue;
 
-              final job = _toJob(rawJob, outcome.keyword, listingDate);
+              final job = _toJob(
+                rawJob,
+                outcome.keyword,
+                listingDate,
+                relevance,
+              );
               if (job == null) continue;
               final existing = jobsById[job.id];
               if (existing == null) {
                 jobsById[job.id] = job;
-              } else if (!existing.matchedKeywords.contains(outcome.keyword)) {
-                existing.matchedKeywords.add(outcome.keyword);
+              } else {
+                if (!existing.matchedKeywords.contains(outcome.keyword)) {
+                  existing.matchedKeywords.add(outcome.keyword);
+                }
+                if (job.relevanceScore > existing.relevanceScore) {
+                  existing.relevanceScore = job.relevanceScore;
+                  existing.relevanceLabel = job.relevanceLabel;
+                }
               }
             }
           }
 
-          if (jobsById.length >= request.resultCap) break;
+          // Always give every keyword its first page before applying the cap.
+          // Otherwise a busy early keyword can fill the cap and prevent later
+          // keywords from being searched at all.
+          if (pageNumber > 1 && jobsById.length >= request.resultCap) break;
         }
       }
     } finally {
@@ -231,7 +524,12 @@ class JobstreetScraper {
     }
 
     final jobs = jobsById.values.toList()
-      ..sort((a, b) => b.listingDate.compareTo(a.listingDate));
+      ..sort((a, b) {
+        final relevance = b.relevanceScore.compareTo(a.relevanceScore);
+        return relevance != 0
+            ? relevance
+            : b.listingDate.compareTo(a.listingDate);
+      });
 
     return SearchResult(
       jobs: jobs.take(request.resultCap).toList(),
@@ -356,6 +654,7 @@ class JobstreetScraper {
     Map<String, dynamic> raw,
     String keyword,
     DateTime listingDate,
+    ListingMatch relevance,
   ) {
     final id = _string(raw['id']);
     final title = _string(raw['title']);
@@ -365,6 +664,9 @@ class JobstreetScraper {
     final locations = _list(raw['locations'])
         .map(_map)
         .whereType<Map<String, dynamic>>()
+        .where(
+          (location) => _string(location['countryCode']).toUpperCase() == 'MY',
+        )
         .map((location) => _string(location['label']))
         .where((label) => label.isNotEmpty)
         .join(' · ');
@@ -406,6 +708,8 @@ class JobstreetScraper {
           : _string(classification?['description']),
       url: 'https://my.jobstreet.com/job/${Uri.encodeComponent(id)}',
       matchedKeywords: [keyword],
+      relevanceScore: relevance.score,
+      relevanceLabel: relevance.label,
     );
   }
 
@@ -417,16 +721,8 @@ class JobstreetScraper {
       final limited = clean.length > 60 ? clean.substring(0, 60) : clean;
       unique[limited.toLowerCase()] = limited;
     }
-    return unique.values.take(12).toList();
+    return unique.values.take(maxKeywords).toList();
   }
-
-  bool _titleMatches(String title, List<String> keywords) {
-    final normalTitle = _normalise(title);
-    return keywords.any((keyword) => normalTitle.contains(_normalise(keyword)));
-  }
-
-  String _normalise(String value) =>
-      value.toLowerCase().replaceAll(RegExp(r'[^a-z0-9+#.]+'), ' ').trim();
 
   String _friendlyError(Object? error) {
     if (error is TimeoutException) return 'The request timed out.';

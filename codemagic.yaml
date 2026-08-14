@@ -1,0 +1,43 @@
+workflows:
+  ios-unsigned-build:
+    name: iOS Build (Unsigned for 3uTools)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    working_directory: flutter_app
+    environment:
+      flutter: stable
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Clean and Get Packages
+        script: |
+          flutter clean
+          flutter pub get
+
+      - name: Install CocoaPods (Clean Install)
+        script: |
+          if [ -f ios/Podfile ]; then
+            cd ios
+            rm -rf Pods
+            rm -f Podfile.lock
+            pod install --repo-update
+            cd ..
+          else
+            echo "No Podfile found; Flutter will resolve iOS packages during the build."
+          fi
+
+      - name: Build iOS Release (No Code Signing)
+        script: |
+          flutter build ios --release --no-codesign --build-number="$BUILD_NUMBER"
+
+      - name: Create IPA from .app
+        script: |
+          cd build/ios/iphoneos
+          rm -rf Payload
+          rm -f ./*.ipa
+          mkdir Payload
+          cp -R Runner.app Payload/
+          zip -qry jobscout_my-unsigned.ipa Payload
+
+    artifacts:
+      - flutter_app/build/ios/iphoneos/*.ipa
