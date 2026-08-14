@@ -38,6 +38,8 @@ workflows:
           mkdir Payload
           cp -R Runner.app Payload/
           zip -qry jobscout_my-unsigned.ipa Payload
+          test -f jobscout_my-unsigned.ipa
+          ls -lh jobscout_my-unsigned.ipa
 
     artifacts:
-      - flutter_app/build/ios/iphoneos/*.ipa
+      - $CM_BUILD_DIR/flutter_app/build/ios/iphoneos/*.ipa
