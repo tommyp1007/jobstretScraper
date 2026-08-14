@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jobscout_my/jobstreet_scraper.dart';
@@ -75,6 +77,86 @@ void main() {
 
     expect(find.text('Your shortlist starts here.'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('opens mobile Results as soon as a search starts', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final scraper = _ControlledScraper();
+
+    await tester.pumpWidget(JobScoutApp(scraper: scraper));
+    await tester.scrollUntilVisible(
+      find.text('Find the latest jobs'),
+      500,
+      scrollable: find
+          .byWidgetPredicate(
+            (widget) =>
+                widget is Scrollable &&
+                widget.axisDirection == AxisDirection.down,
+          )
+          .first,
+    );
+    await tester.tap(find.text('Find the latest jobs'));
+    await tester.pump(const Duration(milliseconds: 400));
+
+    final tabBar = tester.widget<TabBar>(find.byType(TabBar));
+    expect(tabBar.controller?.index, 1);
+    expect(scraper.searchCalls, 1);
+    expect(tester.takeException(), isNull);
+
+    scraper.complete(
+      jobs: [_job('result', 'Flutter Developer', DateTime.now().toUtc())],
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Posted time'), findsOneWidget);
+    expect(find.text('Descending'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('sorts jobs by posted time or title in either direction', () {
+    final jobs = [
+      _job('middle', 'beta Developer', DateTime.utc(2026, 8, 12)),
+      _job('newest', 'Zebra Engineer', DateTime.utc(2026, 8, 14)),
+      _job('oldest', 'alpha Tester', DateTime.utc(2026, 8, 8)),
+    ];
+
+    expect(JobstreetScraper.lookbackDays, 7);
+    expect(
+      sortJobListings(
+        jobs,
+        field: JobSortField.postedTime,
+        direction: JobSortDirection.descending,
+      ).map((job) => job.id),
+      ['newest', 'middle', 'oldest'],
+    );
+    expect(
+      sortJobListings(
+        jobs,
+        field: JobSortField.postedTime,
+        direction: JobSortDirection.ascending,
+      ).map((job) => job.id),
+      ['oldest', 'middle', 'newest'],
+    );
+    expect(
+      sortJobListings(
+        jobs,
+        field: JobSortField.title,
+        direction: JobSortDirection.ascending,
+      ).map((job) => job.id),
+      ['oldest', 'middle', 'newest'],
+    );
+    expect(
+      sortJobListings(
+        jobs,
+        field: JobSortField.title,
+        direction: JobSortDirection.descending,
+      ).map((job) => job.id),
+      ['newest', 'middle', 'oldest'],
+    );
   });
 
   test('formats precise relative posting ages in Malaysia time', () {
@@ -217,4 +299,48 @@ void main() {
       );
     },
   );
+}
+
+JobListing _job(String id, String title, DateTime listingDate) {
+  return JobListing(
+    id: id,
+    title: title,
+    company: 'Example',
+    location: 'Malaysia',
+    salary: '',
+    teaser: '',
+    listingDate: listingDate,
+    listingDateDisplay: '',
+    workType: 'Full time',
+    arrangement: 'On-site',
+    classification: '',
+    url: 'https://my.jobstreet.com/job/$id',
+    matchedKeywords: [title],
+  );
+}
+
+class _ControlledScraper extends JobstreetScraper {
+  final _completer = Completer<SearchResult>();
+  int searchCalls = 0;
+
+  @override
+  Future<SearchResult> search(
+    SearchRequest request, {
+    SearchProgressCallback? onProgress,
+  }) {
+    searchCalls += 1;
+    return _completer.future;
+  }
+
+  void complete({List<JobListing> jobs = const []}) {
+    _completer.complete(
+      SearchResult(
+        jobs: jobs,
+        completedAt: DateTime.now(),
+        successfulRequests: 1,
+        failedRequests: 0,
+        warnings: const [],
+      ),
+    );
+  }
 }

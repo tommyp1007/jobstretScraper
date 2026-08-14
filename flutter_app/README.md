@@ -14,8 +14,8 @@ JobStreet Malaysia.
   city, and district is included—including Kuching, Sarawak, and Selangor.
 - Ranks exact title matches first, while optionally including relevant roles
   found through the title, teaser, classification, and related role terms.
-- Keeps listings posted within the latest 3 days, ranks the most relevant
-  results first, and sorts equally relevant matches newest first.
+- Keeps listings posted within the latest 7 days, newest first by default,
+  with ascending/descending sorting by posted time or job title.
 - Shows a live relative age such as "A few seconds ago" or "12 minutes ago",
   together with the Malaysia date and time.
 - Supports direct-only or related-role matching and 100, 200, or 300 results.

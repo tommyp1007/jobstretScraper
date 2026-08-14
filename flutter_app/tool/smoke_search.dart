@@ -29,9 +29,10 @@ Future<void> main() async {
       '${newest.listingDate.toUtc().toIso8601String()}',
     );
     for (var index = 1; index < result.jobs.length; index += 1) {
-      if (result.jobs[index - 1].relevanceScore <
-          result.jobs[index].relevanceScore) {
-        stderr.writeln('Live results were not sorted by relevance.');
+      if (result.jobs[index - 1].listingDate.isBefore(
+        result.jobs[index].listingDate,
+      )) {
+        stderr.writeln('Live results were not sorted newest first.');
         exitCode = 1;
         break;
       }

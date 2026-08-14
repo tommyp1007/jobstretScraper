@@ -379,6 +379,7 @@ class JobstreetScraper {
   static const _searchUrl = 'https://my.jobstreet.com/jobs';
   static const _maxPagesPerKeyword = 5;
   static const maxKeywords = 30;
+  static const lookbackDays = 7;
 
   final _matchPolicy = const ListingMatchPolicy();
 
@@ -407,7 +408,7 @@ class JobstreetScraper {
     var failedRequests = 0;
     var completedRequests = 0;
     final oldestAllowed = DateTime.now().toUtc().subtract(
-      const Duration(days: 3),
+      const Duration(days: lookbackDays),
     );
 
     try {
@@ -525,10 +526,10 @@ class JobstreetScraper {
 
     final jobs = jobsById.values.toList()
       ..sort((a, b) {
-        final relevance = b.relevanceScore.compareTo(a.relevanceScore);
-        return relevance != 0
-            ? relevance
-            : b.listingDate.compareTo(a.listingDate);
+        final postedTime = b.listingDate.compareTo(a.listingDate);
+        return postedTime != 0
+            ? postedTime
+            : b.relevanceScore.compareTo(a.relevanceScore);
       });
 
     return SearchResult(
@@ -569,7 +570,7 @@ class JobstreetScraper {
   }) async {
     final parameters = <String, String>{
       'keywords': keyword,
-      'daterange': '3',
+      'daterange': '$lookbackDays',
       'sortmode': 'ListedDate',
       if (location.isNotEmpty) 'where': location,
       if (pageNumber > 1) 'page': '$pageNumber',

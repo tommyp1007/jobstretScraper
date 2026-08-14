@@ -37,6 +37,31 @@ const defaultJobKeywords = [
   'Tester',
 ];
 
+enum JobSortField { postedTime, title }
+
+enum JobSortDirection { ascending, descending }
+
+List<JobListing> sortJobListings(
+  Iterable<JobListing> jobs, {
+  required JobSortField field,
+  required JobSortDirection direction,
+}) {
+  final sorted = jobs.toList();
+  sorted.sort((a, b) {
+    var comparison = switch (field) {
+      JobSortField.postedTime => a.listingDate.compareTo(b.listingDate),
+      JobSortField.title => a.title.toLowerCase().compareTo(
+        b.title.toLowerCase(),
+      ),
+    };
+    if (comparison == 0) {
+      comparison = a.id.compareTo(b.id);
+    }
+    return direction == JobSortDirection.ascending ? comparison : -comparison;
+  });
+  return sorted;
+}
+
 class AppColors {
   static const ink = Color(0xFF142A2A);
   static const muted = Color(0xFF657572);
@@ -51,7 +76,9 @@ class AppColors {
 }
 
 class JobScoutApp extends StatelessWidget {
-  const JobScoutApp({super.key});
+  const JobScoutApp({super.key, this.scraper});
+
+  final JobstreetScraper? scraper;
 
   @override
   Widget build(BuildContext context) {
@@ -73,13 +100,15 @@ class JobScoutApp extends StatelessWidget {
           selectionColor: Color(0x55F26B4F),
         ),
       ),
-      home: const JobScoutHome(),
+      home: JobScoutHome(scraper: scraper),
     );
   }
 }
 
 class JobScoutHome extends StatefulWidget {
-  const JobScoutHome({super.key});
+  const JobScoutHome({super.key, this.scraper});
+
+  final JobstreetScraper? scraper;
 
   @override
   State<JobScoutHome> createState() => _JobScoutHomeState();
@@ -94,7 +123,7 @@ class _JobScoutHomeState extends State<JobScoutHome>
   final _filterController = TextEditingController();
   final _searchPanelScrollController = ScrollController();
   final _resultsScrollController = ScrollController();
-  final _scraper = JobstreetScraper();
+  late final JobstreetScraper _scraper;
   late final TabController _mobileTabController;
 
   List<String> _keywords = [...defaultJobKeywords];
@@ -105,12 +134,15 @@ class _JobScoutHomeState extends State<JobScoutHome>
   String _error = '';
   String _progress = '';
   String _arrangement = 'All';
+  JobSortField _sortField = JobSortField.postedTime;
+  JobSortDirection _sortDirection = JobSortDirection.descending;
   int _page = 1;
   Timer? _ageTicker;
 
   @override
   void initState() {
     super.initState();
+    _scraper = widget.scraper ?? JobstreetScraper();
     _mobileTabController = TabController(length: 2, vsync: this);
     _ageTicker = Timer.periodic(const Duration(seconds: 10), (_) {
       if (mounted && _result != null) setState(() {});
@@ -131,7 +163,7 @@ class _JobScoutHomeState extends State<JobScoutHome>
 
   List<JobListing> get _filteredJobs {
     final needle = _filterController.text.trim().toLowerCase();
-    return (_result?.jobs ?? []).where((job) {
+    final filtered = (_result?.jobs ?? []).where((job) {
       final matchesText =
           needle.isEmpty ||
           [
@@ -148,7 +180,21 @@ class _JobScoutHomeState extends State<JobScoutHome>
           job.arrangement.toLowerCase().contains(_arrangement.toLowerCase());
       return matchesText && matchesArrangement;
     }).toList();
+    return sortJobListings(
+      filtered,
+      field: _sortField,
+      direction: _sortDirection,
+    );
   }
+
+  String get _sortDescription => switch ((_sortField, _sortDirection)) {
+    (JobSortField.postedTime, JobSortDirection.descending) =>
+      'posted time · newest first',
+    (JobSortField.postedTime, JobSortDirection.ascending) =>
+      'posted time · oldest first',
+    (JobSortField.title, JobSortDirection.ascending) => 'job title · A–Z',
+    (JobSortField.title, JobSortDirection.descending) => 'job title · Z–A',
+  };
 
   int get _pageCount =>
       (_filteredJobs.length / _pageSize).ceil().clamp(1, 999).toInt();
@@ -194,6 +240,10 @@ class _JobScoutHomeState extends State<JobScoutHome>
       _page = 1;
     });
 
+    if (MediaQuery.sizeOf(context).width < 760) {
+      _mobileTabController.animateTo(1);
+    }
+
     try {
       final result = await _scraper.search(
         SearchRequest(
@@ -211,9 +261,6 @@ class _JobScoutHomeState extends State<JobScoutHome>
       );
       if (!mounted) return;
       setState(() => _result = result);
-      if (MediaQuery.sizeOf(context).width < 760) {
-        _mobileTabController.animateTo(1);
-      }
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -754,7 +801,7 @@ class _JobScoutHomeState extends State<JobScoutHome>
                         ),
                         const SizedBox(height: 3),
                         const Text(
-                          '3 DAYS',
+                          '7 DAYS',
                           style: TextStyle(
                             color: AppColors.deep,
                             fontSize: 6,
@@ -771,7 +818,7 @@ class _JobScoutHomeState extends State<JobScoutHome>
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Today through 3 days ago',
+                          'Today through 7 days ago',
                           style: TextStyle(
                             color: Colors.white,
                             fontSize: 11,
@@ -913,7 +960,7 @@ class _JobScoutHomeState extends State<JobScoutHome>
                 const SizedBox(
                   width: 470,
                   child: Text(
-                    'Set your keywords, then collect matching developer roles posted within the last 3 days across Malaysia.',
+                    'Set your keywords, then collect matching developer roles posted within the last 7 days across Malaysia.',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       color: AppColors.muted,
@@ -974,7 +1021,7 @@ class _JobScoutHomeState extends State<JobScoutHome>
           const _Eyebrow('SEARCHING JOBSTREET'),
           const SizedBox(height: 10),
           const Text(
-            'Gathering the latest 3 days of roles…',
+            'Gathering the latest 7 days of roles…',
             style: TextStyle(
               color: AppColors.ink,
               fontSize: 34,
@@ -1068,6 +1115,14 @@ class _JobScoutHomeState extends State<JobScoutHome>
   Widget _buildResults() {
     final result = _result!;
     final companyCount = result.jobs.map((job) => job.company).toSet().length;
+    final freshestJob = result.jobs.isEmpty
+        ? null
+        : result.jobs.reduce(
+            (current, candidate) =>
+                candidate.listingDate.isAfter(current.listingDate)
+                ? candidate
+                : current,
+          );
     final time = TimeOfDay.fromDateTime(result.completedAt).format(context);
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -1088,7 +1143,7 @@ class _JobScoutHomeState extends State<JobScoutHome>
             ),
             const SizedBox(height: 4),
             Text(
-              '${_locationController.text.trim().isEmpty ? 'Across Malaysia' : _locationController.text.trim()} · Malaysia verified · relevance ranked',
+              '${_locationController.text.trim().isEmpty ? 'Across Malaysia' : _locationController.text.trim()} · latest 7 days · $_sortDescription',
               style: const TextStyle(color: AppColors.muted, fontSize: 10),
             ),
           ],
@@ -1124,10 +1179,15 @@ class _JobScoutHomeState extends State<JobScoutHome>
           ),
         );
         final arrangementFilter = SizedBox(
-          width: 140,
+          width: compact ? 140 : 150,
           child: DropdownButtonFormField<String>(
+            key: ValueKey('arrangement-$_arrangement'),
             initialValue: _arrangement,
-            decoration: _lightInputDecoration(null, Icons.work_outline),
+            isExpanded: true,
+            decoration: _lightInputDecoration(
+              null,
+              Icons.work_outline,
+            ).copyWith(labelText: 'Arrangement'),
             style: const TextStyle(color: AppColors.ink, fontSize: 10),
             items: ['All', 'Remote', 'Hybrid', 'On-site']
                 .map(
@@ -1137,6 +1197,68 @@ class _JobScoutHomeState extends State<JobScoutHome>
             onChanged: (value) {
               setState(() {
                 _arrangement = value ?? 'All';
+                _page = 1;
+              });
+            },
+          ),
+        );
+        final sortFieldFilter = SizedBox(
+          width: compact ? 140 : 150,
+          child: DropdownButtonFormField<JobSortField>(
+            key: ValueKey('sort-field-$_sortField'),
+            initialValue: _sortField,
+            isExpanded: true,
+            decoration: _lightInputDecoration(
+              null,
+              Icons.sort,
+            ).copyWith(labelText: 'Sort by'),
+            style: const TextStyle(color: AppColors.ink, fontSize: 10),
+            items: const [
+              DropdownMenuItem(
+                value: JobSortField.postedTime,
+                child: Text('Posted time'),
+              ),
+              DropdownMenuItem(
+                value: JobSortField.title,
+                child: Text('Job title'),
+              ),
+            ],
+            onChanged: (value) {
+              if (value == null) return;
+              setState(() {
+                _sortField = value;
+                _page = 1;
+              });
+            },
+          ),
+        );
+        final sortDirectionFilter = SizedBox(
+          width: compact ? 140 : 150,
+          child: DropdownButtonFormField<JobSortDirection>(
+            key: ValueKey('sort-direction-$_sortDirection'),
+            initialValue: _sortDirection,
+            isExpanded: true,
+            decoration: _lightInputDecoration(
+              null,
+              _sortDirection == JobSortDirection.ascending
+                  ? Icons.arrow_upward
+                  : Icons.arrow_downward,
+            ).copyWith(labelText: 'Order'),
+            style: const TextStyle(color: AppColors.ink, fontSize: 10),
+            items: const [
+              DropdownMenuItem(
+                value: JobSortDirection.ascending,
+                child: Text('Ascending'),
+              ),
+              DropdownMenuItem(
+                value: JobSortDirection.descending,
+                child: Text('Descending'),
+              ),
+            ],
+            onChanged: (value) {
+              if (value == null) return;
+              setState(() {
+                _sortDirection = value;
                 _page = 1;
               });
             },
@@ -1191,9 +1313,7 @@ class _JobScoutHomeState extends State<JobScoutHome>
                     ),
                     _Stat(
                       label: 'FRESHEST',
-                      value: result.jobs.isEmpty
-                          ? '—'
-                          : result.jobs.first.relativeAge(),
+                      value: freshestJob?.relativeAge() ?? '—',
                       compact: compact,
                     ),
                     _Stat(
@@ -1231,41 +1351,36 @@ class _JobScoutHomeState extends State<JobScoutHome>
                   compact ? 16 : 30,
                   14,
                 ),
-                child: compact
-                    ? Column(
-                        children: [
-                          textFilter,
-                          const SizedBox(height: 10),
-                          Row(
-                            children: [
-                              arrangementFilter,
-                              const Spacer(),
-                              Text(
-                                '${_filteredJobs.length} shown',
-                                style: const TextStyle(
-                                  color: AppColors.muted,
-                                  fontSize: 10,
-                                ),
-                              ),
-                            ],
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(child: textFilter),
+                        const SizedBox(width: 12),
+                        Text(
+                          '${_filteredJobs.length} shown',
+                          style: const TextStyle(
+                            color: AppColors.muted,
+                            fontSize: 10,
                           ),
-                        ],
-                      )
-                    : Row(
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
                         children: [
-                          Expanded(child: textFilter),
-                          const SizedBox(width: 12),
                           arrangementFilter,
-                          const SizedBox(width: 14),
-                          Text(
-                            '${_filteredJobs.length} shown',
-                            style: const TextStyle(
-                              color: AppColors.muted,
-                              fontSize: 10,
-                            ),
-                          ),
+                          sortFieldFilter,
+                          sortDirectionFilter,
                         ],
                       ),
+                    ),
+                  ],
+                ),
               ),
               if (!compact) const _ResultHeader(),
               Expanded(
