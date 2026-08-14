@@ -1,5 +1,5 @@
 #define MyAppName "JobScout MY"
-#define MyAppVersion "1.2.3"
+#define MyAppVersion "1.2.4"
 #define MyAppPublisher "JobScout MY"
 #define MyAppExeName "jobscout_my.exe"
 
