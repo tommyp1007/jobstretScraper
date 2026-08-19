@@ -81,6 +81,52 @@ class JobListing {
   }
 }
 
+/// Applies a global result cap without allowing busy keywords to crowd out
+/// every match from a quieter keyword.
+List<JobListing> capListingsWithKeywordCoverage(
+  List<JobListing> sortedJobs,
+  List<String> keywords,
+  int resultCap,
+) {
+  if (resultCap <= 0 || sortedJobs.isEmpty) return const [];
+  if (sortedJobs.length <= resultCap) return List.of(sortedJobs);
+
+  final selectedIds = <String>{};
+  final selected = <JobListing>[];
+  final coveredKeywords = <String>{};
+
+  for (final keyword in keywords) {
+    final normalKeyword = keyword.trim().toLowerCase();
+    if (normalKeyword.isEmpty || coveredKeywords.contains(normalKeyword)) {
+      continue;
+    }
+    for (final job in sortedJobs) {
+      final matched = job.matchedKeywords
+          .map((value) => value.trim().toLowerCase())
+          .toSet();
+      if (!matched.contains(normalKeyword)) continue;
+      if (selectedIds.add(job.id)) selected.add(job);
+      coveredKeywords.addAll(matched);
+      break;
+    }
+    if (selected.length >= resultCap) break;
+  }
+
+  for (final job in sortedJobs) {
+    if (selected.length >= resultCap) break;
+    if (selectedIds.add(job.id)) selected.add(job);
+  }
+
+  final originalOrder = {
+    for (var index = 0; index < sortedJobs.length; index++)
+      sortedJobs[index].id: index,
+  };
+  selected.sort(
+    (a, b) => (originalOrder[a.id] ?? 0).compareTo(originalOrder[b.id] ?? 0),
+  );
+  return selected;
+}
+
 class ListingMatch {
   const ListingMatch({required this.score, required this.label});
 
@@ -533,7 +579,7 @@ class JobstreetScraper {
       });
 
     return SearchResult(
-      jobs: jobs.take(request.resultCap).toList(),
+      jobs: capListingsWithKeywordCoverage(jobs, keywords, request.resultCap),
       completedAt: DateTime.now(),
       successfulRequests: successfulRequests,
       failedRequests: failedRequests,

@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'jobstreet_scraper.dart';
@@ -37,9 +38,38 @@ const defaultJobKeywords = [
   'Tester',
 ];
 
+List<String> prioritizedMatchedKeywords(
+  Iterable<String> values, {
+  int limit = 3,
+}) {
+  final defaults = defaultJobKeywords
+      .map((value) => value.toLowerCase())
+      .toSet();
+  final keywords = values.toList();
+  keywords.sort((a, b) {
+    final aIsDefault = defaults.contains(a.toLowerCase());
+    final bIsDefault = defaults.contains(b.toLowerCase());
+    if (aIsDefault == bIsDefault) return 0;
+    return aIsDefault ? 1 : -1;
+  });
+  return keywords.take(limit).toList();
+}
+
 enum JobSortField { postedTime, title }
 
 enum JobSortDirection { ascending, descending }
+
+class _ResultFilterSelection {
+  const _ResultFilterSelection({
+    required this.arrangement,
+    required this.sortField,
+    required this.sortDirection,
+  });
+
+  final String arrangement;
+  final JobSortField sortField;
+  final JobSortDirection sortDirection;
+}
 
 List<JobListing> sortJobListings(
   Iterable<JobListing> jobs, {
@@ -75,40 +105,122 @@ class AppColors {
   static const deep = Color(0xFF0B3A36);
 }
 
-class JobScoutApp extends StatelessWidget {
+class JobScoutApp extends StatefulWidget {
   const JobScoutApp({super.key, this.scraper});
 
   final JobstreetScraper? scraper;
+
+  @override
+  State<JobScoutApp> createState() => _JobScoutAppState();
+}
+
+class _JobScoutAppState extends State<JobScoutApp> {
+  static const _darkModeKey = 'jobscout_dark_mode';
+  bool _isDarkMode = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_restoreTheme());
+  }
+
+  Future<void> _restoreTheme() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      final savedMode = preferences.getBool(_darkModeKey);
+      if (mounted && savedMode != null) {
+        setState(() => _isDarkMode = savedMode);
+      }
+    } catch (_) {
+      // Keep the bright theme if local preferences are unavailable.
+    }
+  }
+
+  Future<void> _setDarkMode(bool value) async {
+    setState(() => _isDarkMode = value);
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.setBool(_darkModeKey, value);
+    } catch (_) {
+      // The visual change still applies for the current session.
+    }
+  }
+
+  ThemeData _theme(Brightness brightness) {
+    final dark = brightness == Brightness.dark;
+    final scheme =
+        ColorScheme.fromSeed(
+          seedColor: AppColors.teal,
+          brightness: brightness,
+        ).copyWith(
+          primary: dark ? AppColors.lime : AppColors.deep,
+          onPrimary: dark ? AppColors.deep : Colors.white,
+          secondary: AppColors.coral,
+          onSecondary: Colors.white,
+          surface: dark ? const Color(0xFF111C1B) : AppColors.surface,
+          onSurface: dark ? const Color(0xFFF1F4EE) : AppColors.ink,
+          onSurfaceVariant: dark ? const Color(0xFFAAB8B4) : AppColors.muted,
+          surfaceContainerLowest: dark
+              ? const Color(0xFF0C1514)
+              : const Color(0xFFFFFFFF),
+          surfaceContainerLow: dark
+              ? const Color(0xFF162523)
+              : const Color(0xFFFFFFFF),
+          surfaceContainerHighest: dark
+              ? const Color(0xFF233835)
+              : AppColors.mint,
+          outline: dark ? const Color(0xFF687873) : AppColors.line,
+          outlineVariant: dark ? const Color(0xFF354743) : AppColors.line,
+          tertiary: dark ? const Color(0xFF7FD2C7) : AppColors.teal,
+          errorContainer: dark
+              ? const Color(0xFF4B2823)
+              : const Color(0xFFFFF0EB),
+          onErrorContainer: dark
+              ? const Color(0xFFFFDAD2)
+              : const Color(0xFF76564E),
+        );
+    return ThemeData(
+      useMaterial3: true,
+      brightness: brightness,
+      fontFamily: 'Segoe UI',
+      scaffoldBackgroundColor: dark ? const Color(0xFF081311) : AppColors.paper,
+      colorScheme: scheme,
+      dividerColor: scheme.outlineVariant,
+      textSelectionTheme: const TextSelectionThemeData(
+        cursorColor: AppColors.coral,
+        selectionColor: Color(0x55F26B4F),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'JobScout MY',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        fontFamily: 'Segoe UI',
-        scaffoldBackgroundColor: AppColors.paper,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: AppColors.teal,
-          primary: AppColors.deep,
-          secondary: AppColors.coral,
-          surface: AppColors.surface,
-        ),
-        textSelectionTheme: const TextSelectionThemeData(
-          cursorColor: AppColors.coral,
-          selectionColor: Color(0x55F26B4F),
-        ),
+      theme: _theme(Brightness.light),
+      darkTheme: _theme(Brightness.dark),
+      themeMode: _isDarkMode ? ThemeMode.dark : ThemeMode.light,
+      home: JobScoutHome(
+        scraper: widget.scraper,
+        isDarkMode: _isDarkMode,
+        onDarkModeChanged: _setDarkMode,
       ),
-      home: JobScoutHome(scraper: scraper),
     );
   }
 }
 
 class JobScoutHome extends StatefulWidget {
-  const JobScoutHome({super.key, this.scraper});
+  const JobScoutHome({
+    super.key,
+    this.scraper,
+    required this.isDarkMode,
+    required this.onDarkModeChanged,
+  });
 
   final JobstreetScraper? scraper;
+  final bool isDarkMode;
+  final ValueChanged<bool> onDarkModeChanged;
 
   @override
   State<JobScoutHome> createState() => _JobScoutHomeState();
@@ -117,6 +229,7 @@ class JobScoutHome extends StatefulWidget {
 class _JobScoutHomeState extends State<JobScoutHome>
     with SingleTickerProviderStateMixin {
   static const _pageSize = 100;
+  static const _keywordsKey = 'jobscout_keywords';
 
   final _keywordController = TextEditingController();
   final _locationController = TextEditingController(text: 'Whole Malaysia');
@@ -144,6 +257,7 @@ class _JobScoutHomeState extends State<JobScoutHome>
     super.initState();
     _scraper = widget.scraper ?? JobstreetScraper();
     _mobileTabController = TabController(length: 2, vsync: this);
+    unawaited(_restoreKeywords());
     _ageTicker = Timer.periodic(const Duration(seconds: 10), (_) {
       if (mounted && _result != null) setState(() {});
     });
@@ -205,6 +319,49 @@ class _JobScoutHomeState extends State<JobScoutHome>
     return _filteredJobs.skip(start).take(_pageSize).toList();
   }
 
+  Future<void> _restoreKeywords() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      final savedKeywords = preferences.getStringList(_keywordsKey);
+      if (!mounted || savedKeywords == null) return;
+      final cleanedKeywords = _normaliseKeywords(savedKeywords);
+      if (cleanedKeywords.isNotEmpty) {
+        setState(() => _keywords = cleanedKeywords);
+      }
+    } catch (_) {
+      // Default keywords remain available if local preferences cannot be read.
+    }
+  }
+
+  List<String> _normaliseKeywords(Iterable<String> keywords) {
+    final unique = <String, String>{};
+    for (final keyword in keywords) {
+      final value = keyword.trim();
+      if (value.isEmpty) continue;
+      unique.putIfAbsent(value.toLowerCase(), () => value);
+    }
+    return unique.values.take(JobstreetScraper.maxKeywords).toList();
+  }
+
+  Future<void> _saveKeywords() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.setStringList(_keywordsKey, List.of(_keywords));
+    } catch (_) {
+      _showMessage('Keywords are saved for this session only on this device.');
+    }
+  }
+
+  void _removeKeyword(String keyword) {
+    setState(() => _keywords.remove(keyword));
+    unawaited(_saveKeywords());
+  }
+
+  void _resetKeywords() {
+    setState(() => _keywords = [...defaultJobKeywords]);
+    unawaited(_saveKeywords());
+  }
+
   void _addKeyword() {
     final value = _keywordController.text.trim();
     if (value.isEmpty ||
@@ -222,6 +379,7 @@ class _JobScoutHomeState extends State<JobScoutHome>
       _keywords.add(value);
       _keywordController.clear();
     });
+    unawaited(_saveKeywords());
   }
 
   Future<void> _runSearch() async {
@@ -247,7 +405,7 @@ class _JobScoutHomeState extends State<JobScoutHome>
     try {
       final result = await _scraper.search(
         SearchRequest(
-          keywords: _keywords,
+          keywords: List.of(_keywords),
           location: _locationController.text,
           strictTitle: !_includeRelatedRoles,
           resultCap: _resultCap,
@@ -388,22 +546,24 @@ class _JobScoutHomeState extends State<JobScoutHome>
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Scaffold(
       bottomNavigationBar: const _CopyrightBar(),
       body: SafeArea(
         child: LayoutBuilder(
           builder: (context, outerConstraints) {
             final isMobile = outerConstraints.maxWidth < 760;
+            final compactHeader = outerConstraints.maxWidth < 1050;
             return Column(
               children: [
-                _buildHeader(compact: isMobile),
+                _buildHeader(compact: compactHeader),
                 if (isMobile)
                   Material(
-                    color: AppColors.surface,
+                    color: colors.surface,
                     child: TabBar(
                       controller: _mobileTabController,
-                      labelColor: AppColors.deep,
-                      unselectedLabelColor: AppColors.muted,
+                      labelColor: colors.onSurface,
+                      unselectedLabelColor: colors.onSurfaceVariant,
                       indicatorColor: AppColors.coral,
                       indicatorWeight: 3,
                       tabs: const [
@@ -440,9 +600,11 @@ class _JobScoutHomeState extends State<JobScoutHome>
                                   ),
                                   child: DecoratedBox(
                                     decoration: BoxDecoration(
-                                      color: AppColors.surface,
+                                      color: colors.surface,
                                       borderRadius: BorderRadius.circular(22),
-                                      border: Border.all(color: AppColors.line),
+                                      border: Border.all(
+                                        color: colors.outlineVariant,
+                                      ),
                                       boxShadow: const [
                                         BoxShadow(
                                           color: Color(0x18142A2A),
@@ -479,11 +641,13 @@ class _JobScoutHomeState extends State<JobScoutHome>
   }
 
   Widget _buildHeader({required bool compact}) {
+    final colors = Theme.of(context).colorScheme;
     return Container(
       height: compact ? 62 : 74,
       padding: EdgeInsets.symmetric(horizontal: compact ? 16 : 28),
-      decoration: const BoxDecoration(
-        border: Border(bottom: BorderSide(color: AppColors.line)),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        border: Border(bottom: BorderSide(color: colors.outlineVariant)),
       ),
       child: Row(
         children: [
@@ -510,10 +674,10 @@ class _JobScoutHomeState extends State<JobScoutHome>
             ),
           ),
           const SizedBox(width: 11),
-          const Text(
+          Text(
             'JobScout ',
             style: TextStyle(
-              color: AppColors.ink,
+              color: colors.onSurface,
               fontSize: 20,
               fontWeight: FontWeight.w800,
               letterSpacing: -0.8,
@@ -529,6 +693,21 @@ class _JobScoutHomeState extends State<JobScoutHome>
             ),
           ),
           const Spacer(),
+          IconButton(
+            onPressed: () => widget.onDarkModeChanged(!widget.isDarkMode),
+            tooltip: widget.isDarkMode
+                ? 'Switch to bright mode'
+                : 'Switch to night mode',
+            icon: Icon(
+              widget.isDarkMode
+                  ? Icons.light_mode_outlined
+                  : Icons.dark_mode_outlined,
+              size: 20,
+            ),
+            color: colors.onSurface,
+            visualDensity: VisualDensity.compact,
+          ),
+          const SizedBox(width: 6),
           Container(
             width: 8,
             height: 8,
@@ -539,17 +718,16 @@ class _JobScoutHomeState extends State<JobScoutHome>
           ),
           const SizedBox(width: 9),
           if (!compact)
-            const Text(
+            Text(
               'PUBLIC LISTINGS · MALAYSIA · ANDROID · IOS · WINDOWS',
               style: TextStyle(
-                color: AppColors.muted,
+                color: colors.onSurfaceVariant,
                 fontSize: 10,
                 fontWeight: FontWeight.w700,
                 letterSpacing: 1.2,
               ),
             ),
-          if (compact)
-            const Icon(Icons.smartphone, color: AppColors.teal, size: 20),
+          if (compact) Icon(Icons.smartphone, color: colors.tertiary, size: 20),
         ],
       ),
     );
@@ -592,8 +770,7 @@ class _JobScoutHomeState extends State<JobScoutHome>
                   ),
                 ),
                 TextButton(
-                  onPressed: () =>
-                      setState(() => _keywords = [...defaultJobKeywords]),
+                  onPressed: _resetKeywords,
                   style: TextButton.styleFrom(
                     foregroundColor: const Color(0x99FFFFFF),
                     textStyle: const TextStyle(fontSize: 10),
@@ -609,7 +786,7 @@ class _JobScoutHomeState extends State<JobScoutHome>
             const _FieldLabel('Job title keywords'),
             const SizedBox(height: 5),
             const Text(
-              'Each term is searched, then duplicate jobs are removed.',
+              'Added terms stay saved on this device until you remove them.',
               style: TextStyle(color: Color(0x88FFFFFF), fontSize: 10),
             ),
             const SizedBox(height: 12),
@@ -620,8 +797,7 @@ class _JobScoutHomeState extends State<JobScoutHome>
                   .map(
                     (keyword) => InputChip(
                       label: Text(keyword),
-                      onDeleted: () =>
-                          setState(() => _keywords.remove(keyword)),
+                      onDeleted: () => _removeKeyword(keyword),
                       deleteIcon: const Icon(Icons.close, size: 13),
                       labelStyle: const TextStyle(
                         color: AppColors.deep,
@@ -920,9 +1096,10 @@ class _JobScoutHomeState extends State<JobScoutHome>
   Widget _buildEmptyState() {
     return LayoutBuilder(
       builder: (context, constraints) {
+        final colors = Theme.of(context).colorScheme;
         final compact = constraints.maxWidth < 700;
         return Container(
-          color: AppColors.surface,
+          color: colors.surface,
           alignment: Alignment.center,
           padding: EdgeInsets.all(compact ? 20 : 45),
           child: SingleChildScrollView(
@@ -934,13 +1111,13 @@ class _JobScoutHomeState extends State<JobScoutHome>
                   height: compact ? 96 : 116,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    color: AppColors.mint,
-                    border: Border.all(color: const Color(0x441F6B65)),
+                    color: colors.surfaceContainerHighest,
+                    border: Border.all(color: colors.outlineVariant),
                   ),
                   child: Icon(
                     Icons.radar,
                     size: compact ? 47 : 57,
-                    color: AppColors.teal,
+                    color: colors.tertiary,
                   ),
                 ),
                 SizedBox(height: compact ? 20 : 28),
@@ -950,20 +1127,20 @@ class _JobScoutHomeState extends State<JobScoutHome>
                   'Your shortlist starts here.',
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    color: AppColors.ink,
+                    color: colors.onSurface,
                     fontSize: compact ? 27 : 36,
                     fontWeight: FontWeight.w800,
                     letterSpacing: compact ? -0.8 : -1.6,
                   ),
                 ),
                 const SizedBox(height: 10),
-                const SizedBox(
+                SizedBox(
                   width: 470,
                   child: Text(
                     'Set your keywords, then collect matching developer roles posted within the last 7 days across Malaysia.',
                     textAlign: TextAlign.center,
                     style: TextStyle(
-                      color: AppColors.muted,
+                      color: colors.onSurfaceVariant,
                       fontSize: 13,
                       height: 1.55,
                     ),
@@ -1001,29 +1178,30 @@ class _JobScoutHomeState extends State<JobScoutHome>
   }
 
   Widget _buildLoadingState() {
+    final colors = Theme.of(context).colorScheme;
     return Container(
-      color: AppColors.surface,
+      color: colors.surface,
       alignment: Alignment.center,
       padding: const EdgeInsets.all(45),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const SizedBox(
+          SizedBox(
             width: 74,
             height: 74,
             child: CircularProgressIndicator(
               strokeWidth: 5,
               color: AppColors.coral,
-              backgroundColor: AppColors.mint,
+              backgroundColor: colors.surfaceContainerHighest,
             ),
           ),
           const SizedBox(height: 28),
           const _Eyebrow('SEARCHING JOBSTREET'),
           const SizedBox(height: 10),
-          const Text(
+          Text(
             'Gathering the latest 7 days of roles…',
             style: TextStyle(
-              color: AppColors.ink,
+              color: colors.onSurface,
               fontSize: 34,
               fontWeight: FontWeight.w800,
               letterSpacing: -1.4,
@@ -1032,12 +1210,12 @@ class _JobScoutHomeState extends State<JobScoutHome>
           const SizedBox(height: 9),
           Text(
             _progress,
-            style: const TextStyle(color: AppColors.muted, fontSize: 12),
+            style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
           ),
           const SizedBox(height: 6),
-          const Text(
+          Text(
             'Checking keywords in small batches, then removing duplicate listings.',
-            style: TextStyle(color: AppColors.muted, fontSize: 11),
+            style: TextStyle(color: colors.onSurfaceVariant, fontSize: 11),
           ),
         ],
       ),
@@ -1045,17 +1223,18 @@ class _JobScoutHomeState extends State<JobScoutHome>
   }
 
   Widget _buildErrorState() {
+    final colors = Theme.of(context).colorScheme;
     return Container(
-      color: AppColors.surface,
+      color: colors.surface,
       alignment: Alignment.center,
       padding: const EdgeInsets.all(45),
       child: Container(
         constraints: const BoxConstraints(maxWidth: 560),
         padding: const EdgeInsets.all(24),
         decoration: BoxDecoration(
-          color: const Color(0xFFFFF0EB),
+          color: colors.errorContainer,
           borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: const Color(0xFFF2C4B9)),
+          border: Border.all(color: colors.error.withValues(alpha: 0.35)),
         ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1081,10 +1260,10 @@ class _JobScoutHomeState extends State<JobScoutHome>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
+                  Text(
                     'Search paused',
                     style: TextStyle(
-                      color: AppColors.ink,
+                      color: colors.onErrorContainer,
                       fontSize: 15,
                       fontWeight: FontWeight.w800,
                     ),
@@ -1092,8 +1271,8 @@ class _JobScoutHomeState extends State<JobScoutHome>
                   const SizedBox(height: 6),
                   Text(
                     _error,
-                    style: const TextStyle(
-                      color: Color(0xFF76564E),
+                    style: TextStyle(
+                      color: colors.onErrorContainer,
                       fontSize: 12,
                       height: 1.5,
                     ),
@@ -1112,6 +1291,153 @@ class _JobScoutHomeState extends State<JobScoutHome>
     );
   }
 
+  Future<void> _showResultFilters() async {
+    var arrangement = _arrangement;
+    var sortField = _sortField;
+    var sortDirection = _sortDirection;
+    final selection = await showModalBottomSheet<_ResultFilterSelection>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, setSheetState) {
+          final colors = Theme.of(context).colorScheme;
+          final decoration = InputDecoration(
+            filled: true,
+            fillColor: colors.surfaceContainerLow,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+          );
+          return SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(
+              20,
+              2,
+              20,
+              20 + MediaQuery.viewInsetsOf(context).bottom,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Filter & sort',
+                  style: Theme.of(
+                    context,
+                  ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 18),
+                DropdownButtonFormField<String>(
+                  key: ValueKey('sheet-arrangement-$arrangement'),
+                  initialValue: arrangement,
+                  decoration: decoration.copyWith(
+                    labelText: 'Work arrangement',
+                    prefixIcon: const Icon(Icons.work_outline),
+                  ),
+                  items: ['All', 'Remote', 'Hybrid', 'On-site']
+                      .map(
+                        (value) =>
+                            DropdownMenuItem(value: value, child: Text(value)),
+                      )
+                      .toList(),
+                  onChanged: (value) =>
+                      setSheetState(() => arrangement = value ?? 'All'),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<JobSortField>(
+                  key: ValueKey('sheet-sort-field-$sortField'),
+                  initialValue: sortField,
+                  decoration: decoration.copyWith(
+                    labelText: 'Sort by',
+                    prefixIcon: const Icon(Icons.sort),
+                  ),
+                  items: const [
+                    DropdownMenuItem(
+                      value: JobSortField.postedTime,
+                      child: Text('Posted time'),
+                    ),
+                    DropdownMenuItem(
+                      value: JobSortField.title,
+                      child: Text('Job title'),
+                    ),
+                  ],
+                  onChanged: (value) {
+                    if (value != null) {
+                      setSheetState(() => sortField = value);
+                    }
+                  },
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<JobSortDirection>(
+                  key: ValueKey('sheet-sort-direction-$sortDirection'),
+                  initialValue: sortDirection,
+                  decoration: decoration.copyWith(
+                    labelText: 'Order',
+                    prefixIcon: Icon(
+                      sortDirection == JobSortDirection.ascending
+                          ? Icons.arrow_upward
+                          : Icons.arrow_downward,
+                    ),
+                  ),
+                  items: const [
+                    DropdownMenuItem(
+                      value: JobSortDirection.ascending,
+                      child: Text('Ascending'),
+                    ),
+                    DropdownMenuItem(
+                      value: JobSortDirection.descending,
+                      child: Text('Descending'),
+                    ),
+                  ],
+                  onChanged: (value) {
+                    if (value != null) {
+                      setSheetState(() => sortDirection = value);
+                    }
+                  },
+                ),
+                const SizedBox(height: 20),
+                Row(
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(
+                        sheetContext,
+                        const _ResultFilterSelection(
+                          arrangement: 'All',
+                          sortField: JobSortField.postedTime,
+                          sortDirection: JobSortDirection.descending,
+                        ),
+                      ),
+                      child: const Text('Reset'),
+                    ),
+                    const Spacer(),
+                    FilledButton.icon(
+                      onPressed: () => Navigator.pop(
+                        sheetContext,
+                        _ResultFilterSelection(
+                          arrangement: arrangement,
+                          sortField: sortField,
+                          sortDirection: sortDirection,
+                        ),
+                      ),
+                      icon: const Icon(Icons.check, size: 18),
+                      label: const Text('Apply filters'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+    if (!mounted || selection == null) return;
+    setState(() {
+      _arrangement = selection.arrangement;
+      _sortField = selection.sortField;
+      _sortDirection = selection.sortDirection;
+      _page = 1;
+    });
+  }
+
   Widget _buildResults() {
     final result = _result!;
     final companyCount = result.jobs.map((job) => job.company).toSet().length;
@@ -1126,60 +1452,84 @@ class _JobScoutHomeState extends State<JobScoutHome>
     final time = TimeOfDay.fromDateTime(result.completedAt).format(context);
     return LayoutBuilder(
       builder: (context, constraints) {
+        final colors = Theme.of(context).colorScheme;
         final compact = constraints.maxWidth < 700;
+        final inlineFilters = constraints.maxWidth >= 1000;
+        final horizontalPadding = compact ? 14.0 : 22.0;
+        final location = _locationController.text.trim().isEmpty
+            ? 'Across Malaysia'
+            : _locationController.text.trim();
+        final details = compact
+            ? '$companyCount companies · ${result.successfulRequests} pages checked'
+            : '$companyCount companies · freshest ${freshestJob?.relativeAge() ?? '—'} · '
+                  '${result.successfulRequests} pages checked';
+
         final summary = Column(
           crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
           children: [
             _Eyebrow('SEARCH COMPLETE · $time'),
-            const SizedBox(height: 7),
-            Text(
-              '${result.jobs.length} recent roles found',
-              style: TextStyle(
-                color: AppColors.ink,
-                fontSize: compact ? 24 : 31,
-                fontWeight: FontWeight.w800,
-                letterSpacing: compact ? -0.8 : -1.4,
-              ),
-            ),
             const SizedBox(height: 4),
             Text(
-              '${_locationController.text.trim().isEmpty ? 'Across Malaysia' : _locationController.text.trim()} · latest 7 days · $_sortDescription',
-              style: const TextStyle(color: AppColors.muted, fontSize: 10),
+              '${result.jobs.length} recent roles found',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: colors.onSurface,
+                fontSize: compact ? 21 : 27,
+                fontWeight: FontWeight.w800,
+                letterSpacing: compact ? -0.6 : -1.1,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              '$location · latest 7 days · $details',
+              maxLines: compact ? 2 : 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: colors.onSurfaceVariant, fontSize: 9.5),
             ),
           ],
         );
         final exportButton = Builder(
-          builder: (shareContext) => OutlinedButton.icon(
-            onPressed: _filteredJobs.isEmpty
-                ? null
-                : () => _exportCsv(shareContext: shareContext),
-            icon: const Icon(Icons.ios_share, size: 15),
-            label: const Text('EXPORT CSV'),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: AppColors.ink,
-              side: const BorderSide(color: AppColors.ink),
-              textStyle: const TextStyle(
-                fontSize: 9,
-                fontWeight: FontWeight.w900,
-                letterSpacing: 0.8,
-              ),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(8),
-              ),
-            ),
-          ),
+          builder: (shareContext) => compact
+              ? IconButton.outlined(
+                  onPressed: _filteredJobs.isEmpty
+                      ? null
+                      : () => _exportCsv(shareContext: shareContext),
+                  tooltip: 'Export CSV',
+                  icon: const Icon(Icons.ios_share, size: 18),
+                )
+              : OutlinedButton.icon(
+                  onPressed: _filteredJobs.isEmpty
+                      ? null
+                      : () => _exportCsv(shareContext: shareContext),
+                  icon: const Icon(Icons.ios_share, size: 15),
+                  label: const Text('EXPORT CSV'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: colors.onSurface,
+                    side: BorderSide(color: colors.outline),
+                    textStyle: const TextStyle(
+                      fontSize: 9,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 0.8,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                ),
         );
         final textFilter = TextField(
           controller: _filterController,
           onChanged: (_) => setState(() => _page = 1),
-          style: const TextStyle(fontSize: 11),
+          style: TextStyle(color: colors.onSurface, fontSize: 11),
           decoration: _lightInputDecoration(
             'Filter title, company, or location…',
             Icons.search,
           ),
         );
         final arrangementFilter = SizedBox(
-          width: compact ? 140 : 150,
+          width: 136,
           child: DropdownButtonFormField<String>(
             key: ValueKey('arrangement-$_arrangement'),
             initialValue: _arrangement,
@@ -1188,7 +1538,7 @@ class _JobScoutHomeState extends State<JobScoutHome>
               null,
               Icons.work_outline,
             ).copyWith(labelText: 'Arrangement'),
-            style: const TextStyle(color: AppColors.ink, fontSize: 10),
+            style: TextStyle(color: colors.onSurface, fontSize: 10),
             items: ['All', 'Remote', 'Hybrid', 'On-site']
                 .map(
                   (value) => DropdownMenuItem(value: value, child: Text(value)),
@@ -1203,7 +1553,7 @@ class _JobScoutHomeState extends State<JobScoutHome>
           ),
         );
         final sortFieldFilter = SizedBox(
-          width: compact ? 140 : 150,
+          width: 136,
           child: DropdownButtonFormField<JobSortField>(
             key: ValueKey('sort-field-$_sortField'),
             initialValue: _sortField,
@@ -1212,7 +1562,7 @@ class _JobScoutHomeState extends State<JobScoutHome>
               null,
               Icons.sort,
             ).copyWith(labelText: 'Sort by'),
-            style: const TextStyle(color: AppColors.ink, fontSize: 10),
+            style: TextStyle(color: colors.onSurface, fontSize: 10),
             items: const [
               DropdownMenuItem(
                 value: JobSortField.postedTime,
@@ -1233,7 +1583,7 @@ class _JobScoutHomeState extends State<JobScoutHome>
           ),
         );
         final sortDirectionFilter = SizedBox(
-          width: compact ? 140 : 150,
+          width: 136,
           child: DropdownButtonFormField<JobSortDirection>(
             key: ValueKey('sort-direction-$_sortDirection'),
             initialValue: _sortDirection,
@@ -1244,7 +1594,7 @@ class _JobScoutHomeState extends State<JobScoutHome>
                   ? Icons.arrow_upward
                   : Icons.arrow_downward,
             ).copyWith(labelText: 'Order'),
-            style: const TextStyle(color: AppColors.ink, fontSize: 10),
+            style: TextStyle(color: colors.onSurface, fontSize: 10),
             items: const [
               DropdownMenuItem(
                 value: JobSortDirection.ascending,
@@ -1266,61 +1616,22 @@ class _JobScoutHomeState extends State<JobScoutHome>
         );
 
         return ColoredBox(
-          color: AppColors.surface,
+          color: colors.surface,
           child: Column(
             children: [
               Padding(
                 padding: EdgeInsets.fromLTRB(
-                  compact ? 16 : 30,
-                  compact ? 16 : 25,
-                  compact ? 16 : 30,
-                  compact ? 14 : 20,
-                ),
-                child: compact
-                    ? Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          summary,
-                          const SizedBox(height: 12),
-                          exportButton,
-                        ],
-                      )
-                    : Row(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          Expanded(child: summary),
-                          exportButton,
-                        ],
-                      ),
-              ),
-              Container(
-                decoration: const BoxDecoration(
-                  border: Border.symmetric(
-                    horizontal: BorderSide(color: AppColors.line),
-                  ),
+                  horizontalPadding,
+                  compact ? 12 : 15,
+                  horizontalPadding,
+                  10,
                 ),
                 child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    _Stat(
-                      label: 'ROLES',
-                      value: '${result.jobs.length}',
-                      compact: compact,
-                    ),
-                    _Stat(
-                      label: 'COMPANIES',
-                      value: '$companyCount',
-                      compact: compact,
-                    ),
-                    _Stat(
-                      label: 'FRESHEST',
-                      value: freshestJob?.relativeAge() ?? '—',
-                      compact: compact,
-                    ),
-                    _Stat(
-                      label: 'PAGES CHECKED',
-                      value: '${result.successfulRequests}',
-                      compact: compact,
-                    ),
+                    Expanded(child: summary),
+                    const SizedBox(width: 10),
+                    exportButton,
                   ],
                 ),
               ),
@@ -1328,59 +1639,99 @@ class _JobScoutHomeState extends State<JobScoutHome>
                 Container(
                   width: double.infinity,
                   margin: EdgeInsets.fromLTRB(
-                    compact ? 16 : 30,
-                    16,
-                    compact ? 16 : 30,
+                    horizontalPadding,
                     0,
+                    horizontalPadding,
+                    8,
                   ),
-                  padding: const EdgeInsets.all(10),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 7,
+                  ),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFFFF4D8),
+                    color: colors.secondaryContainer,
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: const Color(0xFFEBD89E)),
                   ),
-                  child: const Text(
-                    'Some keyword pages could not be read, but the available results are shown.',
-                    style: TextStyle(color: Color(0xFF775D20), fontSize: 10),
-                  ),
-                ),
-              Padding(
-                padding: EdgeInsets.fromLTRB(
-                  compact ? 16 : 30,
-                  16,
-                  compact ? 16 : 30,
-                  14,
-                ),
-                child: Column(
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(child: textFilter),
-                        const SizedBox(width: 12),
-                        Text(
-                          '${_filteredJobs.length} shown',
-                          style: const TextStyle(
-                            color: AppColors.muted,
-                            fontSize: 10,
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.info_outline,
+                        size: 15,
+                        color: colors.onSecondaryContainer,
+                      ),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          'Some keyword pages could not be read; available results are shown.',
+                          maxLines: compact ? 2 : 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: colors.onSecondaryContainer,
+                            fontSize: 9,
                           ),
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
+                      ),
+                    ],
+                  ),
+                ),
+              Container(
+                padding: EdgeInsets.fromLTRB(
+                  horizontalPadding,
+                  8,
+                  horizontalPadding,
+                  8,
+                ),
+                decoration: BoxDecoration(
+                  border: Border.symmetric(
+                    horizontal: BorderSide(color: colors.outlineVariant),
+                  ),
+                ),
+                child: inlineFilters
+                    ? Row(
                         children: [
+                          Expanded(child: textFilter),
+                          const SizedBox(width: 8),
                           arrangementFilter,
+                          const SizedBox(width: 8),
                           sortFieldFilter,
+                          const SizedBox(width: 8),
                           sortDirectionFilter,
+                          const SizedBox(width: 10),
+                          Text(
+                            '${_filteredJobs.length} shown',
+                            style: TextStyle(
+                              color: colors.onSurfaceVariant,
+                              fontSize: 9,
+                            ),
+                          ),
+                        ],
+                      )
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(child: textFilter),
+                              const SizedBox(width: 8),
+                              OutlinedButton.icon(
+                                onPressed: _showResultFilters,
+                                icon: const Icon(Icons.tune, size: 17),
+                                label: const Text('Filters'),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 5),
+                          Text(
+                            '${_filteredJobs.length} shown · $_arrangement · $_sortDescription',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: colors.onSurfaceVariant,
+                              fontSize: 8.5,
+                            ),
+                          ),
                         ],
                       ),
-                    ),
-                  ],
-                ),
               ),
               if (!compact) const _ResultHeader(),
               Expanded(
@@ -1389,10 +1740,10 @@ class _JobScoutHomeState extends State<JobScoutHome>
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Text(
+                            Text(
                               'No roles match these filters.',
                               style: TextStyle(
-                                color: AppColors.ink,
+                                color: colors.onSurface,
                                 fontSize: 14,
                                 fontWeight: FontWeight.w700,
                               ),
@@ -1422,7 +1773,7 @@ class _JobScoutHomeState extends State<JobScoutHome>
                           padding: EdgeInsets.only(right: compact ? 0 : 12),
                           itemCount: _visibleJobs.length,
                           separatorBuilder: (_, _) =>
-                              const Divider(height: 1, color: AppColors.line),
+                              Divider(height: 1, color: colors.outlineVariant),
                           itemBuilder: (context, index) {
                             final job = _visibleJobs[index];
                             return _JobRow(
@@ -1437,11 +1788,13 @@ class _JobScoutHomeState extends State<JobScoutHome>
               if (_pageCount > 1)
                 Container(
                   padding: EdgeInsets.symmetric(
-                    horizontal: compact ? 12 : 30,
-                    vertical: 12,
+                    horizontal: compact ? 12 : 22,
+                    vertical: 8,
                   ),
-                  decoration: const BoxDecoration(
-                    border: Border(top: BorderSide(color: AppColors.line)),
+                  decoration: BoxDecoration(
+                    border: Border(
+                      top: BorderSide(color: colors.outlineVariant),
+                    ),
                   ),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1456,8 +1809,8 @@ class _JobScoutHomeState extends State<JobScoutHome>
                         compact
                             ? '$_page / $_pageCount'
                             : 'Page $_page of $_pageCount · 100 per page',
-                        style: const TextStyle(
-                          color: AppColors.muted,
+                        style: TextStyle(
+                          color: colors.onSurfaceVariant,
                           fontSize: 10,
                         ),
                       ),
@@ -1478,21 +1831,22 @@ class _JobScoutHomeState extends State<JobScoutHome>
   }
 
   InputDecoration _lightInputDecoration(String? hint, IconData icon) {
+    final colors = Theme.of(context).colorScheme;
     return InputDecoration(
       hintText: hint,
-      hintStyle: const TextStyle(color: AppColors.muted, fontSize: 10),
-      prefixIcon: Icon(icon, size: 16, color: AppColors.teal),
+      hintStyle: TextStyle(color: colors.onSurfaceVariant, fontSize: 10),
+      prefixIcon: Icon(icon, size: 16, color: colors.tertiary),
       isDense: true,
       filled: true,
-      fillColor: Colors.white,
+      fillColor: colors.surfaceContainerLow,
       contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(8),
-        borderSide: const BorderSide(color: AppColors.line),
+        borderSide: BorderSide(color: colors.outlineVariant),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(8),
-        borderSide: const BorderSide(color: AppColors.teal),
+        borderSide: BorderSide(color: colors.tertiary),
       ),
     );
   }
@@ -1568,6 +1922,7 @@ class _StepPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Row(
       children: [
         Container(
@@ -1575,13 +1930,13 @@ class _StepPill extends StatelessWidget {
           height: 22,
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            border: Border.all(color: AppColors.line),
+            border: Border.all(color: colors.outlineVariant),
             shape: BoxShape.circle,
           ),
           child: Text(
             number,
-            style: const TextStyle(
-              color: AppColors.teal,
+            style: TextStyle(
+              color: colors.tertiary,
               fontSize: 9,
               fontWeight: FontWeight.w800,
             ),
@@ -1590,8 +1945,8 @@ class _StepPill extends StatelessWidget {
         const SizedBox(width: 7),
         Text(
           label,
-          style: const TextStyle(
-            color: AppColors.muted,
+          style: TextStyle(
+            color: colors.onSurfaceVariant,
             fontSize: 8,
             fontWeight: FontWeight.w800,
             letterSpacing: 1,
@@ -1607,58 +1962,12 @@ class _StepLine extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Container(
       width: 27,
       height: 1,
       margin: const EdgeInsets.symmetric(horizontal: 10),
-      color: AppColors.line,
-    );
-  }
-}
-
-class _Stat extends StatelessWidget {
-  const _Stat({required this.label, required this.value, this.compact = false});
-  final String label;
-  final String value;
-  final bool compact;
-
-  @override
-  Widget build(BuildContext context) {
-    return Expanded(
-      child: Container(
-        padding: EdgeInsets.symmetric(
-          horizontal: compact ? 8 : 20,
-          vertical: compact ? 10 : 13,
-        ),
-        decoration: const BoxDecoration(
-          border: Border(right: BorderSide(color: AppColors.line)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              label,
-              style: const TextStyle(
-                color: AppColors.muted,
-                fontSize: 6.5,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 1,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              value,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: AppColors.ink,
-                fontSize: compact ? 13 : 17,
-                fontWeight: FontWeight.w800,
-                letterSpacing: -0.5,
-              ),
-            ),
-          ],
-        ),
-      ),
+      color: colors.outlineVariant,
     );
   }
 }
@@ -1668,8 +1977,9 @@ class _ResultHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const style = TextStyle(
-      color: AppColors.muted,
+    final colors = Theme.of(context).colorScheme;
+    final style = TextStyle(
+      color: colors.onSurfaceVariant,
       fontSize: 7,
       fontWeight: FontWeight.w800,
       letterSpacing: 0.9,
@@ -1677,10 +1987,12 @@ class _ResultHeader extends StatelessWidget {
     return Container(
       height: 33,
       padding: const EdgeInsets.only(left: 51, right: 25),
-      decoration: const BoxDecoration(
-        border: Border.symmetric(horizontal: BorderSide(color: AppColors.line)),
+      decoration: BoxDecoration(
+        border: Border.symmetric(
+          horizontal: BorderSide(color: colors.outlineVariant),
+        ),
       ),
-      child: const Row(
+      child: Row(
         children: [
           Expanded(flex: 5, child: Text('ROLE & COMPANY', style: style)),
           Expanded(flex: 2, child: Text('LOCATION', style: style)),
@@ -1706,13 +2018,17 @@ class _JobRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        if (constraints.maxWidth < 620) return _buildCompactRow();
-        return _buildWideRow();
+        if (constraints.maxWidth < 620) return _buildCompactRow(context);
+        return _buildWideRow(context);
       },
     );
   }
 
-  Widget _buildCompactRow() {
+  Widget _buildCompactRow(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final matchedKeywords = prioritizedMatchedKeywords(job.matchedKeywords);
+    final hiddenKeywordCount =
+        job.matchedKeywords.length - matchedKeywords.length;
     return Container(
       constraints: const BoxConstraints(minHeight: 122),
       padding: const EdgeInsets.fromLTRB(14, 14, 12, 14),
@@ -1735,9 +2051,9 @@ class _JobRow extends StatelessWidget {
                   runSpacing: 4,
                   children: [
                     _Tag(text: job.relevanceLabel, muted: true),
-                    ...job.matchedKeywords
-                        .take(2)
-                        .map((keyword) => _Tag(text: keyword)),
+                    ...matchedKeywords.map((keyword) => _Tag(text: keyword)),
+                    if (hiddenKeywordCount > 0)
+                      _Tag(text: '+$hiddenKeywordCount', muted: true),
                     if (job.arrangement.isNotEmpty)
                       _Tag(text: job.arrangement, muted: true),
                   ],
@@ -1747,8 +2063,8 @@ class _JobRow extends StatelessWidget {
                   job.title,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: AppColors.ink,
+                  style: TextStyle(
+                    color: colors.onSurface,
                     fontSize: 14,
                     fontWeight: FontWeight.w800,
                     letterSpacing: -0.25,
@@ -1759,8 +2075,8 @@ class _JobRow extends StatelessWidget {
                   job.company.isEmpty ? 'Company not listed' : job.company,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: AppColors.teal,
+                  style: TextStyle(
+                    color: colors.tertiary,
                     fontSize: 10,
                     fontWeight: FontWeight.w700,
                   ),
@@ -1770,8 +2086,8 @@ class _JobRow extends StatelessWidget {
                   job.location,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: AppColors.muted,
+                  style: TextStyle(
+                    color: colors.onSurfaceVariant,
                     fontSize: 9,
                     height: 1.35,
                   ),
@@ -1779,8 +2095,8 @@ class _JobRow extends StatelessWidget {
                 const SizedBox(height: 3),
                 Text(
                   '${job.relativeAge()} · ${job.malaysiaDateTimeDisplay}',
-                  style: const TextStyle(
-                    color: AppColors.ink,
+                  style: TextStyle(
+                    color: colors.onSurface,
                     fontSize: 9,
                     fontWeight: FontWeight.w700,
                   ),
@@ -1791,7 +2107,7 @@ class _JobRow extends StatelessWidget {
                   '${job.workType.isEmpty ? 'Work type not listed' : job.workType}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: AppColors.muted, fontSize: 8),
+                  style: TextStyle(color: colors.onSurfaceVariant, fontSize: 8),
                 ),
               ],
             ),
@@ -1805,8 +2121,8 @@ class _JobRow extends StatelessWidget {
               tooltip: 'Open on JobStreet',
               icon: const Icon(Icons.north_east, size: 16),
               style: IconButton.styleFrom(
-                foregroundColor: AppColors.ink,
-                side: const BorderSide(color: AppColors.line),
+                foregroundColor: colors.onSurface,
+                side: BorderSide(color: colors.outlineVariant),
               ),
             ),
           ),
@@ -1815,7 +2131,11 @@ class _JobRow extends StatelessWidget {
     );
   }
 
-  Widget _buildWideRow() {
+  Widget _buildWideRow(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final matchedKeywords = prioritizedMatchedKeywords(job.matchedKeywords);
+    final hiddenKeywordCount =
+        job.matchedKeywords.length - matchedKeywords.length;
     return Container(
       constraints: const BoxConstraints(minHeight: 96),
       padding: const EdgeInsets.fromLTRB(18, 15, 25, 15),
@@ -1842,9 +2162,9 @@ class _JobRow extends StatelessWidget {
                   runSpacing: 4,
                   children: [
                     _Tag(text: job.relevanceLabel, muted: true),
-                    ...job.matchedKeywords
-                        .take(2)
-                        .map((keyword) => _Tag(text: keyword)),
+                    ...matchedKeywords.map((keyword) => _Tag(text: keyword)),
+                    if (hiddenKeywordCount > 0)
+                      _Tag(text: '+$hiddenKeywordCount', muted: true),
                     if (job.arrangement.isNotEmpty)
                       _Tag(text: job.arrangement, muted: true),
                   ],
@@ -1854,8 +2174,8 @@ class _JobRow extends StatelessWidget {
                   job.title,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: AppColors.ink,
+                  style: TextStyle(
+                    color: colors.onSurface,
                     fontSize: 13,
                     fontWeight: FontWeight.w800,
                     letterSpacing: -0.25,
@@ -1866,8 +2186,8 @@ class _JobRow extends StatelessWidget {
                   job.company.isEmpty ? 'Company not listed' : job.company,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: AppColors.teal,
+                  style: TextStyle(
+                    color: colors.tertiary,
                     fontSize: 10,
                     fontWeight: FontWeight.w700,
                   ),
@@ -1878,7 +2198,7 @@ class _JobRow extends StatelessWidget {
                   '${job.workType.isEmpty ? 'Work type not listed' : job.workType}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: AppColors.muted, fontSize: 8),
+                  style: TextStyle(color: colors.onSurfaceVariant, fontSize: 8),
                 ),
               ],
             ),
@@ -1890,8 +2210,8 @@ class _JobRow extends StatelessWidget {
               job.location,
               maxLines: 3,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: AppColors.muted,
+              style: TextStyle(
+                color: colors.onSurfaceVariant,
                 fontSize: 9,
                 height: 1.35,
               ),
@@ -1907,8 +2227,8 @@ class _JobRow extends StatelessWidget {
                   job.relativeAge(),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: AppColors.ink,
+                  style: TextStyle(
+                    color: colors.onSurface,
                     fontSize: 9,
                     fontWeight: FontWeight.w800,
                   ),
@@ -1916,8 +2236,8 @@ class _JobRow extends StatelessWidget {
                 const SizedBox(height: 3),
                 Text(
                   job.malaysiaDateTimeDisplay,
-                  style: const TextStyle(
-                    color: AppColors.muted,
+                  style: TextStyle(
+                    color: colors.onSurfaceVariant,
                     fontSize: 7,
                     fontWeight: FontWeight.w600,
                   ),
@@ -1933,8 +2253,8 @@ class _JobRow extends StatelessWidget {
               tooltip: 'Open on JobStreet',
               icon: const Icon(Icons.north_east, size: 15),
               style: IconButton.styleFrom(
-                foregroundColor: AppColors.ink,
-                side: const BorderSide(color: AppColors.line),
+                foregroundColor: colors.onSurface,
+                side: BorderSide(color: colors.outlineVariant),
               ),
             ),
           ),
@@ -1951,16 +2271,19 @@ class _Tag extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
       decoration: BoxDecoration(
-        color: muted ? const Color(0xFFECEEEA) : AppColors.mint,
+        color: muted
+            ? colors.surfaceContainerHighest
+            : colors.tertiaryContainer,
         borderRadius: BorderRadius.circular(20),
       ),
       child: Text(
         text.toUpperCase(),
         style: TextStyle(
-          color: muted ? const Color(0xFF6F7B78) : AppColors.teal,
+          color: muted ? colors.onSurfaceVariant : colors.onTertiaryContainer,
           fontSize: 6,
           fontWeight: FontWeight.w900,
           letterSpacing: 0.5,

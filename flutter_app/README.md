@@ -8,7 +8,8 @@ JobStreet Malaysia.
 - Searches up to 30 selected job keywords across the whole of Malaysia by
   default, with an optional Malaysian location for narrower searches.
 - Preloads 21 software, mobile, full-stack, frontend, backend, multimedia,
-  technical, technician, and testing keywords on every launch and Reset.
+  technical, technician, and testing keywords. Manually added keywords and
+  removals stay saved on the device until the user changes or resets them.
 - Verifies every returned listing has JobStreet's `MY` country code. There is
   no city or state allow-list, so every Malaysian state, federal territory,
   city, and district is included—including Kuching, Sarawak, and Selangor.
@@ -21,11 +22,15 @@ JobStreet Malaysia.
 - Supports direct-only or related-role matching and 100, 200, or 300 results.
 - Provides draggable, always-visible scrollbars for setup and result lists.
 - Shows 100 results per page with local filtering and work-arrangement filters.
+- Keeps at least one available match per searched keyword when applying the
+  result cap, so quieter custom searches are not crowded out by broad terms.
 - Opens the original JobStreet listing in the device browser.
 - Exports displayed jobs to Downloads on Windows or to the native share/save
   sheet on Android and iOS.
 - Uses a two-tab, touch-friendly phone layout and the existing split-pane layout
   on larger screens.
+- Provides persistent bright and night display modes, plus a compact responsive
+  result toolbar that leaves more vertical room for listings on every platform.
 
 ## Android
 

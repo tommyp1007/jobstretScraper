@@ -4,8 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jobscout_my/jobstreet_scraper.dart';
 import 'package:jobscout_my/main.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
+
   testWidgets('renders the JobScout search screen', (tester) async {
     tester.view.physicalSize = const Size(1440, 900);
     tester.view.devicePixelRatio = 1;
@@ -112,9 +117,80 @@ void main() {
       jobs: [_job('result', 'Flutter Developer', DateTime.now().toUtc())],
     );
     await tester.pumpAndSettle();
-    expect(find.text('Posted time'), findsOneWidget);
-    expect(find.text('Descending'), findsOneWidget);
+    expect(find.text('Filters'), findsOneWidget);
+    expect(find.textContaining('1 shown'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('saves a manually added keyword and includes it in the search', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final scraper = _ControlledScraper();
+
+    await tester.pumpWidget(JobScoutApp(scraper: scraper));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.widgetWithText(TextField, 'Add another title'),
+      300,
+      scrollable: find
+          .byWidgetPredicate(
+            (widget) =>
+                widget is Scrollable &&
+                widget.axisDirection == AxisDirection.down,
+          )
+          .first,
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Add another title'),
+      'Data Scientist',
+    );
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+
+    final preferences = await SharedPreferences.getInstance();
+    expect(
+      preferences.getStringList('jobscout_keywords'),
+      contains('Data Scientist'),
+    );
+    expect(find.text('Data Scientist'), findsOneWidget);
+
+    await tester.scrollUntilVisible(
+      find.text('Find the latest jobs'),
+      500,
+      scrollable: find
+          .byWidgetPredicate(
+            (widget) =>
+                widget is Scrollable &&
+                widget.axisDirection == AxisDirection.down,
+          )
+          .first,
+    );
+    await tester.tap(find.text('Find the latest jobs'));
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(scraper.lastRequest?.keywords, contains('Data Scientist'));
+    scraper.complete();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('switches between bright and night display modes', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const JobScoutApp());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Switch to night mode'));
+    await tester.pumpAndSettle();
+
+    final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
+    expect(app.themeMode, ThemeMode.dark);
+    expect(find.byTooltip('Switch to bright mode'), findsOneWidget);
+    final preferences = await SharedPreferences.getInstance();
+    expect(preferences.getBool('jobscout_dark_mode'), isTrue);
   });
 
   test('sorts jobs by posted time or title in either direction', () {
@@ -156,6 +232,33 @@ void main() {
         direction: JobSortDirection.descending,
       ).map((job) => job.id),
       ['newest', 'middle', 'oldest'],
+    );
+  });
+
+  test('reserves capped result space for every keyword with matches', () {
+    final jobs = [
+      _job('popular-1', 'Popular', DateTime.utc(2026, 8, 14)),
+      _job('popular-2', 'Popular', DateTime.utc(2026, 8, 13)),
+      _job('custom', 'Custom', DateTime.utc(2026, 8, 12)),
+    ];
+
+    final capped = capListingsWithKeywordCoverage(jobs, const [
+      'Popular',
+      'Custom',
+    ], 2);
+
+    expect(capped.map((job) => job.id), ['popular-1', 'custom']);
+  });
+
+  test('shows manually added matched keywords before broad defaults', () {
+    expect(
+      prioritizedMatchedKeywords([
+        'Developer',
+        'Software',
+        'Data Scientist',
+        'Flutter',
+      ]),
+      ['Data Scientist', 'Developer', 'Software'],
     );
   });
 
@@ -322,6 +425,7 @@ JobListing _job(String id, String title, DateTime listingDate) {
 class _ControlledScraper extends JobstreetScraper {
   final _completer = Completer<SearchResult>();
   int searchCalls = 0;
+  SearchRequest? lastRequest;
 
   @override
   Future<SearchResult> search(
@@ -329,6 +433,7 @@ class _ControlledScraper extends JobstreetScraper {
     SearchProgressCallback? onProgress,
   }) {
     searchCalls += 1;
+    lastRequest = request;
     return _completer.future;
   }
 
