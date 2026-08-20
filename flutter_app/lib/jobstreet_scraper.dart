@@ -8,13 +8,15 @@ typedef SearchProgressCallback =
 class SearchRequest {
   const SearchRequest({
     required this.keywords,
-    required this.location,
+    required this.locations,
+    this.excludedLocations = const [],
     required this.strictTitle,
     required this.resultCap,
   });
 
   final List<String> keywords;
-  final String location;
+  final List<String> locations;
+  final List<String> excludedLocations;
   final bool strictTitle;
   final int resultCap;
 }
@@ -385,8 +387,13 @@ class ListingMatchPolicy {
   Set<String> _tokens(String value) =>
       _normalise(value).split(' ').where((word) => word.length > 1).toSet();
 
-  String _normalise(String value) =>
-      value.toLowerCase().replaceAll(RegExp(r'[^a-z0-9+#.]+'), ' ').trim();
+  String _normalise(String value) => value
+      .toLowerCase()
+      .replaceAll(RegExp(r'\bpulau pinang\b'), 'penang')
+      .replaceAll(RegExp(r'\bmalacca\b'), 'melaka')
+      .replaceAll(RegExp(r'\bulu\b'), 'hulu')
+      .replaceAll(RegExp(r'[^a-z0-9+#.]+'), ' ')
+      .trim();
 }
 
 class SearchResult {
@@ -412,11 +419,22 @@ class _SearchPage {
   final int totalPages;
 }
 
-class _FetchOutcome {
-  const _FetchOutcome.success(this.keyword, this.page) : error = null;
-  const _FetchOutcome.failure(this.keyword, this.error) : page = null;
+class _SearchTarget {
+  const _SearchTarget({required this.keyword, required this.location});
 
   final String keyword;
+  final String location;
+
+  String get key => '${keyword.toLowerCase()}|${location.toLowerCase()}';
+  String get progressLabel =>
+      location.isEmpty ? keyword : '$keyword · $location';
+}
+
+class _FetchOutcome {
+  const _FetchOutcome.success(this.target, this.page) : error = null;
+  const _FetchOutcome.failure(this.target, this.error) : page = null;
+
+  final _SearchTarget target;
   final _SearchPage? page;
   final Object? error;
 }
@@ -437,6 +455,15 @@ class JobstreetScraper {
     if (keywords.isEmpty) {
       throw const FormatException('Add at least one job title keyword.');
     }
+    final locations = _cleanLocations(request.locations);
+    final excludedLocations = _cleanExcludedLocations(
+      request.excludedLocations,
+    );
+    final targets = [
+      for (final location in locations)
+        for (final keyword in keywords)
+          _SearchTarget(keyword: keyword, location: location),
+    ];
 
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 25)
@@ -446,8 +473,8 @@ class JobstreetScraper {
           'AppleWebKit/537.36 JobScoutMY/1.0';
 
     final jobsById = <String, JobListing>{};
-    final pagesByKeyword = {
-      for (final keyword in keywords) keyword: _maxPagesPerKeyword,
+    final pagesByTarget = {
+      for (final target in targets) target.key: _maxPagesPerKeyword,
     };
     final warnings = <String>[];
     var successfulRequests = 0;
@@ -464,25 +491,21 @@ class JobstreetScraper {
             jobsById.length < request.resultCap;
         pageNumber += 1
       ) {
-        final activeKeywords = keywords
-            .where((keyword) => pageNumber <= (pagesByKeyword[keyword] ?? 0))
+        final activeTargets = targets
+            .where((target) => pageNumber <= (pagesByTarget[target.key] ?? 0))
             .toList();
-        if (activeKeywords.isEmpty) break;
+        if (activeTargets.isEmpty) break;
 
         for (
           var batchStart = 0;
-          batchStart < activeKeywords.length;
+          batchStart < activeTargets.length;
           batchStart += 3
         ) {
-          final batch = activeKeywords.skip(batchStart).take(3).toList();
+          final batch = activeTargets.skip(batchStart).take(3).toList();
           final outcomes = await Future.wait(
             batch.map(
-              (keyword) => _safeFetch(
-                client,
-                keyword: keyword,
-                location: _matchPolicy.locationForJobStreet(request.location),
-                pageNumber: pageNumber,
-              ),
+              (target) =>
+                  _safeFetch(client, target: target, pageNumber: pageNumber),
             ),
           );
 
@@ -490,21 +513,22 @@ class JobstreetScraper {
             completedRequests += 1;
             onProgress?.call(
               completedRequests,
-              keywords.length * _maxPagesPerKeyword,
-              outcome.keyword,
+              targets.length * _maxPagesPerKeyword,
+              outcome.target.progressLabel,
             );
 
             if (outcome.page == null) {
               failedRequests += 1;
-              pagesByKeyword[outcome.keyword] = pageNumber - 1;
+              pagesByTarget[outcome.target.key] = pageNumber - 1;
               warnings.add(
-                '${outcome.keyword}: ${_friendlyError(outcome.error)}',
+                '${outcome.target.progressLabel}: '
+                '${_friendlyError(outcome.error)}',
               );
               continue;
             }
 
             successfulRequests += 1;
-            pagesByKeyword[outcome.keyword] = outcome.page!.totalPages
+            pagesByTarget[outcome.target.key] = outcome.page!.totalPages
                 .clamp(1, _maxPagesPerKeyword)
                 .toInt();
 
@@ -515,7 +539,13 @@ class JobstreetScraper {
 
               if (!_matchPolicy.matchesRequestedLocation(
                 rawJob,
-                request.location,
+                outcome.target.location,
+              )) {
+                continue;
+              }
+              if (excludedLocations.any(
+                (location) =>
+                    _matchPolicy.matchesRequestedLocation(rawJob, location),
               )) {
                 continue;
               }
@@ -527,14 +557,14 @@ class JobstreetScraper {
               }
               final relevance = _matchPolicy.assessRelevance(
                 rawJob,
-                outcome.keyword,
+                outcome.target.keyword,
                 strictTitle: request.strictTitle,
               );
               if (relevance == null) continue;
 
               final job = _toJob(
                 rawJob,
-                outcome.keyword,
+                outcome.target.keyword,
                 listingDate,
                 relevance,
               );
@@ -543,8 +573,10 @@ class JobstreetScraper {
               if (existing == null) {
                 jobsById[job.id] = job;
               } else {
-                if (!existing.matchedKeywords.contains(outcome.keyword)) {
-                  existing.matchedKeywords.add(outcome.keyword);
+                if (!existing.matchedKeywords.contains(
+                  outcome.target.keyword,
+                )) {
+                  existing.matchedKeywords.add(outcome.target.keyword);
                 }
                 if (job.relevanceScore > existing.relevanceScore) {
                   existing.relevanceScore = job.relevanceScore;
@@ -589,22 +621,21 @@ class JobstreetScraper {
 
   Future<_FetchOutcome> _safeFetch(
     HttpClient client, {
-    required String keyword,
-    required String location,
+    required _SearchTarget target,
     required int pageNumber,
   }) async {
     try {
       return _FetchOutcome.success(
-        keyword,
+        target,
         await _fetchPage(
           client,
-          keyword: keyword,
-          location: location,
+          keyword: target.keyword,
+          location: target.location,
           pageNumber: pageNumber,
         ),
       );
     } catch (error) {
-      return _FetchOutcome.failure(keyword, error);
+      return _FetchOutcome.failure(target, error);
     }
   }
 
@@ -769,6 +800,26 @@ class JobstreetScraper {
       unique[limited.toLowerCase()] = limited;
     }
     return unique.values.take(maxKeywords).toList();
+  }
+
+  List<String> _cleanLocations(List<String> values) {
+    final unique = <String, String>{};
+    for (final value in values) {
+      final clean = _matchPolicy.locationForJobStreet(value);
+      if (clean.isEmpty) return const [''];
+      unique.putIfAbsent(clean.toLowerCase(), () => clean);
+    }
+    return unique.isEmpty ? const [''] : unique.values.take(8).toList();
+  }
+
+  List<String> _cleanExcludedLocations(List<String> values) {
+    final unique = <String, String>{};
+    for (final value in values) {
+      final clean = _matchPolicy.locationForJobStreet(value);
+      if (clean.isEmpty) continue;
+      unique.putIfAbsent(clean.toLowerCase(), () => clean);
+    }
+    return unique.values.toList();
   }
 
   String _friendlyError(Object? error) {

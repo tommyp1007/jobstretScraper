@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'jobstreet_scraper.dart';
+import 'malaysia_coverage.dart';
 
 void main() {
   runApp(const JobScoutApp());
@@ -58,6 +59,8 @@ List<String> prioritizedMatchedKeywords(
 enum JobSortField { postedTime, title }
 
 enum JobSortDirection { ascending, descending }
+
+enum AppAppearanceMode { system, light, dark }
 
 class _ResultFilterSelection {
   const _ResultFilterSelection({
@@ -115,8 +118,9 @@ class JobScoutApp extends StatefulWidget {
 }
 
 class _JobScoutAppState extends State<JobScoutApp> {
+  static const _appearanceModeKey = 'jobscout_appearance_mode';
   static const _darkModeKey = 'jobscout_dark_mode';
-  bool _isDarkMode = false;
+  AppAppearanceMode _appearanceMode = AppAppearanceMode.system;
 
   @override
   void initState() {
@@ -127,20 +131,33 @@ class _JobScoutAppState extends State<JobScoutApp> {
   Future<void> _restoreTheme() async {
     try {
       final preferences = await SharedPreferences.getInstance();
+      final savedAppearance = preferences.getString(_appearanceModeKey);
+      final parsedAppearance = AppAppearanceMode.values
+          .where((mode) => mode.name == savedAppearance)
+          .firstOrNull;
+      if (mounted && parsedAppearance != null) {
+        setState(() => _appearanceMode = parsedAppearance);
+        return;
+      }
       final savedMode = preferences.getBool(_darkModeKey);
       if (mounted && savedMode != null) {
-        setState(() => _isDarkMode = savedMode);
+        setState(
+          () => _appearanceMode = savedMode
+              ? AppAppearanceMode.dark
+              : AppAppearanceMode.light,
+        );
       }
     } catch (_) {
-      // Keep the bright theme if local preferences are unavailable.
+      // Follow the device appearance if local preferences are unavailable.
     }
   }
 
-  Future<void> _setDarkMode(bool value) async {
-    setState(() => _isDarkMode = value);
+  Future<void> _setAppearanceMode(AppAppearanceMode value) async {
+    setState(() => _appearanceMode = value);
     try {
       final preferences = await SharedPreferences.getInstance();
-      await preferences.setBool(_darkModeKey, value);
+      await preferences.setString(_appearanceModeKey, value.name);
+      await preferences.remove(_darkModeKey);
     } catch (_) {
       // The visual change still applies for the current session.
     }
@@ -200,11 +217,15 @@ class _JobScoutAppState extends State<JobScoutApp> {
       debugShowCheckedModeBanner: false,
       theme: _theme(Brightness.light),
       darkTheme: _theme(Brightness.dark),
-      themeMode: _isDarkMode ? ThemeMode.dark : ThemeMode.light,
+      themeMode: switch (_appearanceMode) {
+        AppAppearanceMode.system => ThemeMode.system,
+        AppAppearanceMode.light => ThemeMode.light,
+        AppAppearanceMode.dark => ThemeMode.dark,
+      },
       home: JobScoutHome(
         scraper: widget.scraper,
-        isDarkMode: _isDarkMode,
-        onDarkModeChanged: _setDarkMode,
+        appearanceMode: _appearanceMode,
+        onAppearanceModeChanged: _setAppearanceMode,
       ),
     );
   }
@@ -214,13 +235,13 @@ class JobScoutHome extends StatefulWidget {
   const JobScoutHome({
     super.key,
     this.scraper,
-    required this.isDarkMode,
-    required this.onDarkModeChanged,
+    required this.appearanceMode,
+    required this.onAppearanceModeChanged,
   });
 
   final JobstreetScraper? scraper;
-  final bool isDarkMode;
-  final ValueChanged<bool> onDarkModeChanged;
+  final AppAppearanceMode appearanceMode;
+  final ValueChanged<AppAppearanceMode> onAppearanceModeChanged;
 
   @override
   State<JobScoutHome> createState() => _JobScoutHomeState();
@@ -230,9 +251,9 @@ class _JobScoutHomeState extends State<JobScoutHome>
     with SingleTickerProviderStateMixin {
   static const _pageSize = 100;
   static const _keywordsKey = 'jobscout_keywords';
+  static const _coverageKey = 'jobscout_coverage';
 
   final _keywordController = TextEditingController();
-  final _locationController = TextEditingController(text: 'Whole Malaysia');
   final _filterController = TextEditingController();
   final _searchPanelScrollController = ScrollController();
   final _resultsScrollController = ScrollController();
@@ -240,6 +261,7 @@ class _JobScoutHomeState extends State<JobScoutHome>
   late final TabController _mobileTabController;
 
   List<String> _keywords = [...defaultJobKeywords];
+  Set<String> _selectedCoverageIds = {wholeMalaysiaCoverageId};
   SearchResult? _result;
   bool _includeRelatedRoles = true;
   int _resultCap = 100;
@@ -258,6 +280,7 @@ class _JobScoutHomeState extends State<JobScoutHome>
     _scraper = widget.scraper ?? JobstreetScraper();
     _mobileTabController = TabController(length: 2, vsync: this);
     unawaited(_restoreKeywords());
+    unawaited(_restoreCoverage());
     _ageTicker = Timer.periodic(const Duration(seconds: 10), (_) {
       if (mounted && _result != null) setState(() {});
     });
@@ -267,7 +290,6 @@ class _JobScoutHomeState extends State<JobScoutHome>
   void dispose() {
     _ageTicker?.cancel();
     _keywordController.dispose();
-    _locationController.dispose();
     _filterController.dispose();
     _searchPanelScrollController.dispose();
     _resultsScrollController.dispose();
@@ -319,6 +341,45 @@ class _JobScoutHomeState extends State<JobScoutHome>
     return _filteredJobs.skip(start).take(_pageSize).toList();
   }
 
+  List<MalaysiaCoverageOption> get _selectedCoverage =>
+      selectedCoverageOptions(_selectedCoverageIds);
+
+  List<String> get _coverageQueries =>
+      selectedCoverageQueries(_selectedCoverageIds);
+
+  List<String> get _coverageExclusions =>
+      excludedCoverageQueries(_selectedCoverageIds);
+
+  String get _coverageSummary {
+    final selected = _selectedCoverage;
+    if (selected.any(
+      (option) => option.type == MalaysiaCoverageType.nationwide,
+    )) {
+      return 'Whole Malaysia';
+    }
+    if (selected.length == 1) {
+      final option = selected.first;
+      return option.state == null || option.state == option.label
+          ? option.label
+          : '${option.label}, ${option.state}';
+    }
+    return '${selected.length} selected areas';
+  }
+
+  String _coverageChipLabel(MalaysiaCoverageOption option) {
+    final baseLabel = option.state == null || option.state == option.label
+        ? option.label
+        : '${option.label}, ${option.state}';
+    if (!isCoverageParent(option)) return baseLabel;
+    final descendants = coverageDescendants(option.id);
+    final selectedCount = selectedDescendantCount(
+      _selectedCoverageIds,
+      option.id,
+    );
+    if (selectedCount == descendants.length) return baseLabel;
+    return '$baseLabel ($selectedCount/${descendants.length})';
+  }
+
   Future<void> _restoreKeywords() async {
     try {
       final preferences = await SharedPreferences.getInstance();
@@ -330,6 +391,23 @@ class _JobScoutHomeState extends State<JobScoutHome>
       }
     } catch (_) {
       // Default keywords remain available if local preferences cannot be read.
+    }
+  }
+
+  Future<void> _restoreCoverage() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      final savedCoverage = preferences.getStringList(_coverageKey);
+      if (!mounted || savedCoverage == null) return;
+      final validIds = normaliseCoverageSelection(
+        savedCoverage,
+        expandUnexpandedParents: true,
+      );
+      if (validIds.isNotEmpty) {
+        setState(() => _selectedCoverageIds = validIds);
+      }
+    } catch (_) {
+      // Whole Malaysia remains selected if preferences cannot be read.
     }
   }
 
@@ -349,6 +427,18 @@ class _JobScoutHomeState extends State<JobScoutHome>
       await preferences.setStringList(_keywordsKey, List.of(_keywords));
     } catch (_) {
       _showMessage('Keywords are saved for this session only on this device.');
+    }
+  }
+
+  Future<void> _saveCoverage() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.setStringList(
+        _coverageKey,
+        _selectedCoverageIds.toList(),
+      );
+    } catch (_) {
+      _showMessage('Coverage is saved for this session only on this device.');
     }
   }
 
@@ -382,6 +472,331 @@ class _JobScoutHomeState extends State<JobScoutHome>
     unawaited(_saveKeywords());
   }
 
+  void _removeCoverage(String id) {
+    setState(() {
+      _selectedCoverageIds.remove(id);
+      for (final descendant in coverageDescendants(id)) {
+        _selectedCoverageIds.remove(descendant.id);
+      }
+      final parentId = coverageParentIdByChildId[id];
+      if (parentId != null &&
+          selectedDescendantCount(_selectedCoverageIds, parentId) == 0) {
+        _selectedCoverageIds.remove(parentId);
+      }
+      _selectedCoverageIds = normaliseCoverageSelection(_selectedCoverageIds);
+    });
+    unawaited(_saveCoverage());
+  }
+
+  Future<void> _chooseCoverage() async {
+    final searchController = TextEditingController();
+    final draft = Set<String>.of(_selectedCoverageIds);
+    MalaysiaCoverageType? typeFilter;
+    var limitReached = false;
+
+    final selection = await showDialog<Set<String>>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setModalState) {
+          final needle = searchController.text.trim().toLowerCase();
+          final visibleOptions = malaysiaCoverageOptions.where((option) {
+            final matchesType = typeFilter == null || option.type == typeFilter;
+            final matchesText =
+                needle.isEmpty || option.searchText.contains(needle);
+            return matchesType && matchesText;
+          }).toList();
+          return Dialog(
+            insetPadding: const EdgeInsets.all(16),
+            clipBehavior: Clip.antiAlias,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 680, maxHeight: 720),
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 18, 12, 12),
+                    child: Row(
+                      children: [
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Choose Malaysia coverage',
+                                style: TextStyle(
+                                  fontSize: 19,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              SizedBox(height: 3),
+                              Text(
+                                'Choose up to 8 coverage groups. Selecting a state includes all of its cities, towns, and districts.',
+                                style: TextStyle(fontSize: 11),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: () => Navigator.pop(dialogContext),
+                          tooltip: 'Close coverage list',
+                          icon: const Icon(Icons.close),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    child: TextField(
+                      controller: searchController,
+                      autofocus: true,
+                      onChanged: (_) => setModalState(() {}),
+                      decoration: const InputDecoration(
+                        hintText:
+                            'Search state, territory, city, town, or district',
+                        prefixIcon: Icon(Icons.search),
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    child: Row(
+                      children: [
+                        _CoverageFilterChip(
+                          label: 'All',
+                          selected: typeFilter == null,
+                          onSelected: () =>
+                              setModalState(() => typeFilter = null),
+                        ),
+                        ...MalaysiaCoverageType.values
+                            .where(
+                              (type) => type != MalaysiaCoverageType.nationwide,
+                            )
+                            .map(
+                              (type) => Padding(
+                                padding: const EdgeInsets.only(left: 6),
+                                child: _CoverageFilterChip(
+                                  label: switch (type) {
+                                    MalaysiaCoverageType.state => 'States',
+                                    MalaysiaCoverageType.federalTerritory =>
+                                      'Federal territories',
+                                    MalaysiaCoverageType.city =>
+                                      'Cities & towns',
+                                    MalaysiaCoverageType.district =>
+                                      'Districts',
+                                    MalaysiaCoverageType.nationwide =>
+                                      'Whole Malaysia',
+                                  },
+                                  selected: typeFilter == type,
+                                  onSelected: () =>
+                                      setModalState(() => typeFilter = type),
+                                ),
+                              ),
+                            ),
+                      ],
+                    ),
+                  ),
+                  if (limitReached)
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(20, 9, 20, 0),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          'You can select up to 8 coverage groups. A state and all of its child areas count as one group.',
+                          style: TextStyle(
+                            color: AppColors.coral,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: 8),
+                  Expanded(
+                    child: visibleOptions.isEmpty
+                        ? const Center(child: Text('No matching areas found.'))
+                        : ListView.builder(
+                            itemCount: visibleOptions.length,
+                            itemBuilder: (context, index) {
+                              final option = visibleOptions[index];
+                              final descendants = coverageDescendants(
+                                option.id,
+                              );
+                              final optionIsParent = isCoverageParent(option);
+                              final selectedChildren = optionIsParent
+                                  ? descendants
+                                        .where(
+                                          (child) => draft.contains(child.id),
+                                        )
+                                        .length
+                                  : 0;
+                              final selected = draft.contains(option.id);
+                              final bool? checkboxValue = optionIsParent
+                                  ? selectedChildren == descendants.length &&
+                                            descendants.isNotEmpty
+                                        ? true
+                                        : selectedChildren > 0
+                                        ? null
+                                        : false
+                                  : selected;
+                              final subtitle =
+                                  option.type == MalaysiaCoverageType.nationwide
+                                  ? 'Every Malaysian location'
+                                  : optionIsParent
+                                  ? '${option.typeLabel} · $selectedChildren/${descendants.length} child areas selected'
+                                  : '${option.typeLabel} · ${option.state}';
+                              return CheckboxListTile(
+                                value: checkboxValue,
+                                tristate: optionIsParent,
+                                dense: true,
+                                controlAffinity:
+                                    ListTileControlAffinity.leading,
+                                secondary: Icon(switch (option.type) {
+                                  MalaysiaCoverageType.nationwide =>
+                                    Icons.public,
+                                  MalaysiaCoverageType.state =>
+                                    Icons.map_outlined,
+                                  MalaysiaCoverageType.federalTerritory =>
+                                    Icons.account_balance_outlined,
+                                  MalaysiaCoverageType.city =>
+                                    Icons.location_city_outlined,
+                                  MalaysiaCoverageType.district =>
+                                    Icons.grid_view_outlined,
+                                }, size: 19),
+                                title: Text(
+                                  option.label,
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  subtitle,
+                                  style: const TextStyle(fontSize: 10),
+                                ),
+                                onChanged: (_) {
+                                  setModalState(() {
+                                    limitReached = false;
+                                    if (option.type ==
+                                        MalaysiaCoverageType.nationwide) {
+                                      draft
+                                        ..clear()
+                                        ..add(wholeMalaysiaCoverageId);
+                                      return;
+                                    }
+                                    draft.remove(wholeMalaysiaCoverageId);
+                                    if (optionIsParent) {
+                                      if (checkboxValue == true) {
+                                        draft.remove(option.id);
+                                        draft.removeAll(
+                                          descendants.map((child) => child.id),
+                                        );
+                                        if (draft.isEmpty) {
+                                          draft.add(wholeMalaysiaCoverageId);
+                                        }
+                                        return;
+                                      }
+                                      final expanded = Set<String>.of(draft)
+                                        ..add(option.id)
+                                        ..addAll(
+                                          descendants.map((child) => child.id),
+                                        );
+                                      if (coverageSelectionScopeCount(
+                                            expanded,
+                                          ) >
+                                          maxCoverageSelections) {
+                                        limitReached = true;
+                                        return;
+                                      }
+                                      draft
+                                        ..clear()
+                                        ..addAll(expanded);
+                                      return;
+                                    }
+                                    if (selected) {
+                                      draft.remove(option.id);
+                                      final parentId =
+                                          coverageParentIdByChildId[option.id];
+                                      if (parentId != null &&
+                                          selectedDescendantCount(
+                                                draft,
+                                                parentId,
+                                              ) ==
+                                              0) {
+                                        draft.remove(parentId);
+                                      }
+                                      if (draft.isEmpty) {
+                                        draft.add(wholeMalaysiaCoverageId);
+                                      }
+                                      return;
+                                    }
+                                    final expanded = Set<String>.of(draft)
+                                      ..add(option.id);
+                                    if (coverageSelectionScopeCount(expanded) >
+                                        maxCoverageSelections) {
+                                      limitReached = true;
+                                      return;
+                                    }
+                                    draft.add(option.id);
+                                  });
+                                },
+                              );
+                            },
+                          ),
+                  ),
+                  const Divider(height: 1),
+                  Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            draft.contains(wholeMalaysiaCoverageId)
+                                ? 'Whole Malaysia selected'
+                                : '${coverageSelectionScopeCount(draft)}/$maxCoverageSelections coverage groups selected',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () => Navigator.pop(dialogContext),
+                          child: const Text('Cancel'),
+                        ),
+                        const SizedBox(width: 6),
+                        FilledButton.icon(
+                          onPressed: () => Navigator.pop(
+                            dialogContext,
+                            normaliseCoverageSelection(draft),
+                          ),
+                          icon: const Icon(Icons.check, size: 17),
+                          label: const Text('Apply'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    // Keep the controller alive through the dialog's exit animation.
+    unawaited(
+      Future<void>.delayed(
+        const Duration(milliseconds: 400),
+        searchController.dispose,
+      ),
+    );
+    if (!mounted || selection == null) return;
+    setState(() => _selectedCoverageIds = selection);
+    unawaited(_saveCoverage());
+  }
+
   Future<void> _runSearch() async {
     if (_keywords.isEmpty) {
       setState(() => _error = 'Add at least one job keyword before searching.');
@@ -406,7 +821,8 @@ class _JobScoutHomeState extends State<JobScoutHome>
       final result = await _scraper.search(
         SearchRequest(
           keywords: List.of(_keywords),
-          location: _locationController.text,
+          locations: _coverageQueries,
+          excludedLocations: _coverageExclusions,
           strictTitle: !_includeRelatedRoles,
           resultCap: _resultCap,
         ),
@@ -693,19 +1109,47 @@ class _JobScoutHomeState extends State<JobScoutHome>
             ),
           ),
           const Spacer(),
-          IconButton(
-            onPressed: () => widget.onDarkModeChanged(!widget.isDarkMode),
-            tooltip: widget.isDarkMode
-                ? 'Switch to bright mode'
-                : 'Switch to night mode',
-            icon: Icon(
-              widget.isDarkMode
-                  ? Icons.light_mode_outlined
-                  : Icons.dark_mode_outlined,
-              size: 20,
-            ),
-            color: colors.onSurface,
-            visualDensity: VisualDensity.compact,
+          PopupMenuButton<AppAppearanceMode>(
+            onSelected: widget.onAppearanceModeChanged,
+            tooltip:
+                'Appearance: ${switch (widget.appearanceMode) {
+                  AppAppearanceMode.system => 'System',
+                  AppAppearanceMode.light => 'Light',
+                  AppAppearanceMode.dark => 'Dark',
+                }}',
+            icon: Icon(switch (widget.appearanceMode) {
+              AppAppearanceMode.system => Icons.brightness_auto_outlined,
+              AppAppearanceMode.light => Icons.light_mode_outlined,
+              AppAppearanceMode.dark => Icons.dark_mode_outlined,
+            }, size: 20),
+            iconColor: colors.onSurface,
+            itemBuilder: (context) => AppAppearanceMode.values
+                .map(
+                  (mode) => PopupMenuItem(
+                    value: mode,
+                    child: Row(
+                      children: [
+                        Icon(switch (mode) {
+                          AppAppearanceMode.system =>
+                            Icons.brightness_auto_outlined,
+                          AppAppearanceMode.light => Icons.light_mode_outlined,
+                          AppAppearanceMode.dark => Icons.dark_mode_outlined,
+                        }, size: 19),
+                        const SizedBox(width: 11),
+                        Expanded(
+                          child: Text(switch (mode) {
+                            AppAppearanceMode.system => 'Use device setting',
+                            AppAppearanceMode.light => 'Light mode',
+                            AppAppearanceMode.dark => 'Dark mode',
+                          }),
+                        ),
+                        if (widget.appearanceMode == mode)
+                          const Icon(Icons.check, size: 18),
+                      ],
+                    ),
+                  ),
+                )
+                .toList(),
           ),
           const SizedBox(width: 6),
           Container(
@@ -852,32 +1296,70 @@ class _JobScoutHomeState extends State<JobScoutHome>
             ),
             const SizedBox(height: 20),
             const _FieldLabel('Malaysia coverage'),
-            const SizedBox(height: 7),
-            TextField(
-              controller: _locationController,
-              maxLength: 80,
-              style: const TextStyle(color: Colors.white, fontSize: 12),
-              decoration: _darkInputDecoration('All Malaysia').copyWith(
-                counterText: '',
-                prefixIcon: const Padding(
-                  padding: EdgeInsets.only(left: 12, right: 9),
-                  child: Center(
-                    widthFactor: 1,
-                    child: Text(
-                      'MY',
-                      style: TextStyle(
-                        color: AppColors.lime,
-                        fontSize: 9,
-                        fontWeight: FontWeight.w900,
+            const SizedBox(height: 5),
+            const Text(
+              'Selecting a state automatically includes all of its cities, towns, and districts.',
+              style: TextStyle(color: Color(0x88FFFFFF), fontSize: 10),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 7,
+              children: _selectedCoverage
+                  .map(
+                    (option) => InputChip(
+                      label: Text(_coverageChipLabel(option)),
+                      onPressed: _chooseCoverage,
+                      onDeleted: option.type == MalaysiaCoverageType.nationwide
+                          ? null
+                          : () => _removeCoverage(option.id),
+                      deleteIcon: const Icon(Icons.close, size: 13),
+                      labelStyle: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
                       ),
+                      deleteIconColor: Colors.white,
+                      color: const WidgetStatePropertyAll(Color(0xFF1F625B)),
+                      backgroundColor: const Color(0xFF1F625B),
+                      side: const BorderSide(color: Color(0xFF77AAA4)),
+                      surfaceTintColor: Colors.transparent,
+                      shape: const StadiumBorder(),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  )
+                  .toList(),
+            ),
+            const SizedBox(height: 7),
+            OutlinedButton.icon(
+              onPressed: _chooseCoverage,
+              icon: const Icon(Icons.add_location_alt_outlined, size: 18),
+              label: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      _coverageSummary,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.left,
                     ),
                   ),
+                  const Icon(Icons.keyboard_arrow_down, size: 18),
+                ],
+              ),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Colors.white,
+                minimumSize: const Size.fromHeight(44),
+                alignment: Alignment.centerLeft,
+                side: const BorderSide(color: Color(0x48FFFFFF)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(9),
                 ),
               ),
             ),
             const SizedBox(height: 6),
             const Text(
-              '“Whole Malaysia” includes every Malaysian state, federal territory, city, and district. Enter a place only when you want to narrow the search.',
+              'Catalogue: 13 states · 3 federal territories · 397 cities & towns · 156 districts. Whole Malaysia includes everything.',
               style: TextStyle(
                 color: Color(0x88FFFFFF),
                 fontSize: 9,
@@ -1038,16 +1520,21 @@ class _JobScoutHomeState extends State<JobScoutHome>
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    _searching
-                        ? 'Searching public listings…'
-                        : 'Find the latest jobs',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w800,
+                  Expanded(
+                    child: Text(
+                      _searching
+                          ? 'Searching public listings…'
+                          : 'Find the latest jobs',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                   ),
+                  const SizedBox(width: 8),
                   const Icon(Icons.north_east, color: Colors.white, size: 17),
                 ],
               ),
@@ -1456,9 +1943,7 @@ class _JobScoutHomeState extends State<JobScoutHome>
         final compact = constraints.maxWidth < 700;
         final inlineFilters = constraints.maxWidth >= 1000;
         final horizontalPadding = compact ? 14.0 : 22.0;
-        final location = _locationController.text.trim().isEmpty
-            ? 'Across Malaysia'
-            : _locationController.text.trim();
+        final location = _coverageSummary;
         final details = compact
             ? '$companyCount companies · ${result.successfulRequests} pages checked'
             : '$companyCount companies · freshest ${freshestJob?.relativeAge() ?? '—'} · '
@@ -2289,6 +2774,30 @@ class _Tag extends StatelessWidget {
           letterSpacing: 0.5,
         ),
       ),
+    );
+  }
+}
+
+class _CoverageFilterChip extends StatelessWidget {
+  const _CoverageFilterChip({
+    required this.label,
+    required this.selected,
+    required this.onSelected,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return FilterChip(
+      label: Text(label),
+      selected: selected,
+      onSelected: (_) => onSelected(),
+      showCheckmark: false,
+      visualDensity: VisualDensity.compact,
+      labelStyle: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700),
     );
   }
 }

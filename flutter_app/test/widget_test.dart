@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jobscout_my/jobstreet_scraper.dart';
 import 'package:jobscout_my/main.dart';
+import 'package:jobscout_my/malaysia_coverage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -60,7 +61,7 @@ void main() {
       ),
     );
     expect(find.text('21/30 keywords'), findsOneWidget);
-    expect(find.text('Whole Malaysia'), findsOneWidget);
+    expect(find.text('Whole Malaysia'), findsWidgets);
     expect(find.text('Copyright TOMMY PEYEI'), findsOneWidget);
   });
 
@@ -183,15 +184,224 @@ void main() {
     await tester.pumpWidget(const JobScoutApp());
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('Switch to night mode'));
+    var app = tester.widget<MaterialApp>(find.byType(MaterialApp));
+    expect(app.themeMode, ThemeMode.system);
+    expect(find.byTooltip('Appearance: System'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Appearance: System'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Dark mode'));
     await tester.pumpAndSettle();
 
-    final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
+    app = tester.widget<MaterialApp>(find.byType(MaterialApp));
     expect(app.themeMode, ThemeMode.dark);
-    expect(find.byTooltip('Switch to bright mode'), findsOneWidget);
+    expect(find.byTooltip('Appearance: Dark'), findsOneWidget);
     final preferences = await SharedPreferences.getInstance();
-    expect(preferences.getBool('jobscout_dark_mode'), isTrue);
+    expect(preferences.getString('jobscout_appearance_mode'), 'dark');
   });
+
+  testWidgets('selects and saves Malaysia coverage for the search', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final scraper = _ControlledScraper();
+
+    await tester.pumpWidget(JobScoutApp(scraper: scraper));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.byIcon(Icons.add_location_alt_outlined),
+      350,
+      scrollable: find
+          .descendant(
+            of: find.byType(ListView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.tap(find.byIcon(Icons.add_location_alt_outlined));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.widgetWithText(
+        TextField,
+        'Search state, territory, city, town, or district',
+      ),
+      'Cyberjaya',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(CheckboxListTile, 'Cyberjaya'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Apply'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Cyberjaya, Selangor'), findsWidgets);
+    final coverageChip = tester.widget<InputChip>(
+      find.widgetWithText(InputChip, 'Cyberjaya, Selangor'),
+    );
+    expect(
+      coverageChip.color?.resolve(const <WidgetState>{}),
+      const Color(0xFF1F625B),
+    );
+    expect(coverageChip.labelStyle?.color, Colors.white);
+    final preferences = await SharedPreferences.getInstance();
+    expect(
+      preferences.getStringList('jobscout_coverage'),
+      contains('city:selangor:cyberjaya'),
+    );
+
+    await tester.scrollUntilVisible(
+      find.text('Find the latest jobs'),
+      500,
+      scrollable: find
+          .descendant(
+            of: find.byType(ListView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.tap(find.text('Find the latest jobs'));
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(scraper.lastRequest?.locations, ['Cyberjaya, Selangor']);
+    expect(scraper.lastRequest?.excludedLocations, isEmpty);
+    scraper.complete();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('selecting a state includes its children until one is removed', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final scraper = _ControlledScraper();
+
+    await tester.pumpWidget(JobScoutApp(scraper: scraper));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.byIcon(Icons.add_location_alt_outlined),
+      350,
+      scrollable: find
+          .descendant(
+            of: find.byType(ListView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.tap(find.byIcon(Icons.add_location_alt_outlined));
+    await tester.pumpAndSettle();
+
+    final coverageSearch = find.widgetWithText(
+      TextField,
+      'Search state, territory, city, town, or district',
+    );
+    await tester.enterText(coverageSearch, 'Selangor');
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(CheckboxListTile, 'Selangor'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(coverageSearch, 'Cyberjaya');
+    await tester.pumpAndSettle();
+    var cyberjayaTile = tester.widget<CheckboxListTile>(
+      find.widgetWithText(CheckboxListTile, 'Cyberjaya'),
+    );
+    expect(cyberjayaTile.value, isTrue);
+
+    await tester.tap(find.widgetWithText(CheckboxListTile, 'Cyberjaya'));
+    await tester.pumpAndSettle();
+    cyberjayaTile = tester.widget<CheckboxListTile>(
+      find.widgetWithText(CheckboxListTile, 'Cyberjaya'),
+    );
+    expect(cyberjayaTile.value, isFalse);
+    await tester.tap(find.widgetWithText(FilledButton, 'Apply'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Selangor (53/54)'), findsOneWidget);
+    final preferences = await SharedPreferences.getInstance();
+    final savedCoverage = preferences.getStringList('jobscout_coverage');
+    expect(savedCoverage, contains('state:selangor'));
+    expect(savedCoverage, isNot(contains('city:selangor:cyberjaya')));
+
+    await tester.scrollUntilVisible(
+      find.text('Find the latest jobs'),
+      500,
+      scrollable: find
+          .descendant(
+            of: find.byType(ListView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.tap(find.text('Find the latest jobs'));
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(scraper.lastRequest?.locations, ['Selangor']);
+    expect(
+      scraper.lastRequest?.excludedLocations,
+      contains('Cyberjaya, Selangor'),
+    );
+    scraper.complete();
+    await tester.pumpAndSettle();
+  });
+
+  test('contains complete selectable Malaysia coverage categories', () {
+    expect(malaysiaCoverageOptions, hasLength(570));
+    expect(
+      malaysiaCoverageOptions.where(
+        (option) => option.type == MalaysiaCoverageType.state,
+      ),
+      hasLength(13),
+    );
+    expect(
+      malaysiaCoverageOptions.where(
+        (option) => option.type == MalaysiaCoverageType.federalTerritory,
+      ),
+      hasLength(3),
+    );
+    expect(
+      malaysiaCoverageOptions.where(
+        (option) => option.type == MalaysiaCoverageType.city,
+      ),
+      hasLength(397),
+    );
+    expect(
+      malaysiaCoverageOptions.where(
+        (option) => option.type == MalaysiaCoverageType.district,
+      ),
+      hasLength(156),
+    );
+    expect(
+      malaysiaCoverageOptions.any(
+        (option) => option.query == 'Cyberjaya, Selangor',
+      ),
+      isTrue,
+    );
+  });
+
+  test(
+    'expands and collapses state coverage without extra search requests',
+    () {
+      final expanded = normaliseCoverageSelection(const [
+        'state:selangor',
+      ], expandUnexpandedParents: true);
+      expect(expanded, hasLength(55));
+      expect(expanded, contains('city:selangor:cyberjaya'));
+      expect(selectedCoverageQueries(expanded), ['Selangor']);
+      expect(excludedCoverageQueries(expanded), isEmpty);
+      expect(coverageSelectionScopeCount(expanded), 1);
+
+      expanded.remove('city:selangor:cyberjaya');
+      expect(selectedCoverageQueries(expanded), ['Selangor']);
+      expect(
+        excludedCoverageQueries(expanded),
+        contains('Cyberjaya, Selangor'),
+      );
+      expect(coverageSelectionScopeCount(expanded), 1);
+    },
+  );
 
   test('sorts jobs by posted time or title in either direction', () {
     final jobs = [
@@ -330,6 +540,14 @@ void main() {
       expect(
         policy.matchesRequestedLocation(singaporeJob, 'Malaysia'),
         isFalse,
+      );
+      expect(
+        policy.matchesRequestedLocation({
+          'locations': [
+            {'countryCode': 'MY', 'label': 'George Town, Penang'},
+          ],
+        }, 'Pulau Pinang'),
+        isTrue,
       );
 
       const nationwideLocations = [

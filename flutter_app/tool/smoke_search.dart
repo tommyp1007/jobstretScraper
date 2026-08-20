@@ -6,7 +6,7 @@ Future<void> main() async {
   final result = await JobstreetScraper().search(
     const SearchRequest(
       keywords: ['Software Engineer'],
-      location: '',
+      locations: [''],
       strictTitle: true,
       resultCap: 100,
     ),
